@@ -1,0 +1,9 @@
+[package]
+name = "luxoutput-pack"
+description = "Sample packing for USB audio streams: PCM at 16, 24 and 32 bits, DoP and native DSD"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]

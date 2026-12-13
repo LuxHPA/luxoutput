@@ -1,0 +1,34 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <RootNamespace>LuxHPA.Output</RootNamespace>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- The Rust crate at the root of the repository. -->
+    <LuxOutputCrate>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..'))</LuxOutputCrate>
+    <!-- true builds the ASIO output, which needs ASIO_SDK_ROOT. -->
+    <LuxOutputAsio Condition="'$(LuxOutputAsio)' == ''">false</LuxOutputAsio>
+    <LuxOutputProfile Condition="'$(Configuration)' == 'Release'">release</LuxOutputProfile>
+    <LuxOutputProfile Condition="'$(Configuration)' != 'Release'">debug</LuxOutputProfile>
+    <LuxOutputFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">luxoutput.dll</LuxOutputFile>
+    <LuxOutputFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">libluxoutput.dylib</LuxOutputFile>
+    <LuxOutputFile Condition="'$(LuxOutputFile)' == ''">libluxoutput.so</LuxOutputFile>
+    <LuxOutputLibrary>$(LuxOutputCrate)target$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputProfile)$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputFile)</LuxOutputLibrary>
+  </PropertyGroup>
+
+  <!-- Builds the native library of the host with cargo and ships it next to the assembly. An Android
+       consumer sets LuxOutputHostLibrary to false and builds the library for its ABIs with cargo-ndk
+       itself. -->
+  <Target Name="BuildLuxOutput" BeforeTargets="AssignTargetPaths" Condition="'$(LuxOutputHostLibrary)' != 'false'">
+    <PropertyGroup>
+      <LuxOutputCargoArguments>build --manifest-path "$(LuxOutputCrate)Cargo.toml"</LuxOutputCargoArguments>
+      <LuxOutputCargoArguments Condition="'$(LuxOutputProfile)' == 'release'">$(LuxOutputCargoArguments) --release</LuxOutputCargoArguments>
+      <LuxOutputCargoArguments Condition="'$(LuxOutputAsio)' == 'true'">$(LuxOutputCargoArguments) --features asio</LuxOutputCargoArguments>
+    </PropertyGroup>
+    <Exec Command="cargo $(LuxOutputCargoArguments)" />
+    <ItemGroup>
+      <None Include="$(LuxOutputLibrary)" Link="$(LuxOutputFile)" CopyToOutputDirectory="PreserveNewest" />
+    </ItemGroup>
+  </Target>
+
+</Project>

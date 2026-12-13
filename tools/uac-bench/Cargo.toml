@@ -1,0 +1,17 @@
+[package]
+name = "luxoutput-uac-bench"
+description = "Linux bench for the USB Audio Class driver: plays raw PCM and DSD files on a USB DAC and reports what reached it"
+edition.workspace = true
+version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "uac-bench"
+path = "src/main.rs"
+
+[dependencies]
+luxoutput-pack.workspace = true
+luxoutput-uac.workspace = true
+log.workspace = true
+sha2.workspace = true
