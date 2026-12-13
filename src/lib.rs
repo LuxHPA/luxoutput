@@ -13,7 +13,5 @@ pub mod abi;
 mod android;
 pub mod events;
 pub mod format;
-#[cfg(target_os = "android")]
-mod opus;
 pub mod output;
 pub mod stream;

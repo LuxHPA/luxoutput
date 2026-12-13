@@ -12,7 +12,7 @@ internal static unsafe partial class Native
     internal const string LIBRARY = "luxoutput";
 
     /// <summary>The interface version this binding was written for</summary>
-    internal const uint ABI_VERSION = 9;
+    internal const uint ABI_VERSION = 8;
 
     /// <summary>The <c>LUX_EVENT_LOST</c> kind of a <see cref="Event"/>: an output stopped on a failure</summary>
     internal const uint EVENT_LOST = 1;
@@ -228,34 +228,6 @@ internal static unsafe partial class Native
     /// <returns><c>LUX_OK</c>, or the <c>LUX_ERR_*</c> code of the failure</returns>
     [LibraryImport(LIBRARY, EntryPoint = "lux_android_version")]
     internal static partial int LuxAndroidVersion(delegate* unmanaged[Cdecl]<void*, byte*, void> callback, void* context);
-
-    /// <summary>Creates a stereo Opus decoder at 48 kHz, on Android only</summary>
-    /// <param name="decoder">Receives the <c>lux_opus</c></param>
-    /// <returns><c>LUX_OK</c>, or the <c>LUX_ERR_*</c> code of the failure</returns>
-    [LibraryImport(LIBRARY, EntryPoint = "lux_opus_create")]
-    internal static partial int LuxOpusCreate(nint* decoder);
-
-    /// <summary>Decodes one Opus packet into interleaved float</summary>
-    /// <param name="decoder">The decoder</param>
-    /// <param name="packet">The packet</param>
-    /// <param name="length">The bytes of the packet</param>
-    /// <param name="pcm">Receives the frames</param>
-    /// <param name="capacity">The frames <paramref name="pcm"/> holds</param>
-    /// <param name="frames">Receives the frames decoded</param>
-    /// <returns><c>LUX_OK</c>, or the <c>LUX_ERR_*</c> code of the failure</returns>
-    [LibraryImport(LIBRARY, EntryPoint = "lux_opus_decode")]
-    internal static partial int LuxOpusDecode(OpusHandle decoder, byte* packet, nuint length, float* pcm, uint capacity, uint* frames);
-
-    /// <summary>Returns an Opus decoder to the start of a stream</summary>
-    /// <param name="decoder">The decoder</param>
-    /// <returns><c>LUX_OK</c>, or the <c>LUX_ERR_*</c> code of the failure</returns>
-    [LibraryImport(LIBRARY, EntryPoint = "lux_opus_reset")]
-    internal static partial int LuxOpusReset(OpusHandle decoder);
-
-    /// <summary>Destroys an Opus decoder</summary>
-    /// <param name="decoder">The <c>lux_opus</c> to destroy</param>
-    [LibraryImport(LIBRARY, EntryPoint = "lux_opus_destroy")]
-    internal static partial void LuxOpusDestroy(nint decoder);
 
     /// <summary>Stops the audio thread and closes the device</summary>
     /// <param name="output">The <c>lux_output</c> to close</param>
