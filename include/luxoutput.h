@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; lux_abi_version returns the version the library implements. */
-#define LUX_ABI_VERSION 8u
+#define LUX_ABI_VERSION 9u
 
 /* Results. */
 #define LUX_OK 0                 /* the call succeeded */
@@ -458,6 +458,20 @@ int32_t lux_android_set_volume_db(lux_output *output, double db);
 /* What the open driver of an output granted, as JSON: certainty, reasons, facts and the
  * hardware volume of a USB DAC; LUX_ERR_INVALID before the driver opens. */
 int32_t lux_android_verify(lux_output *output, lux_text_fn callback, void *context);
+
+/* Opus, on Android only: libopus decoding stereo at 48 kHz in float. A decoder is used from one
+ * thread at a time. LUX_ERR_NATIVE carries the libopus error code as the native code. */
+typedef struct lux_opus lux_opus;
+/* Creates a decoder at the start of a stream. */
+int32_t lux_opus_create(lux_opus **decoder);
+/* Decodes one packet into pcm, interleaved, of at most capacity frames; *frames is the frames
+ * decoded. */
+int32_t lux_opus_decode(lux_opus *decoder, const uint8_t *packet, size_t length, float *pcm,
+                        uint32_t capacity, uint32_t *frames);
+/* Returns the decoder to the start of a stream. */
+int32_t lux_opus_reset(lux_opus *decoder);
+/* Destroys a decoder; NULL does nothing. */
+void lux_opus_destroy(lux_opus *decoder);
 
 #ifdef __cplusplus
 }

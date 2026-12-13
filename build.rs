@@ -1,6 +1,16 @@
 //! Build script: compiles the C and C++ shims over ALSA, CoreAudio and ASIO, and links them
-//! with the system ALSA and, for ASIO, the SDK located through `ASIO_SDK_ROOT`.
-use std::{env, path::PathBuf, process::Command};
+//! with the system ALSA and, for ASIO, the SDK located through `ASIO_SDK_ROOT`. On Android it
+//! compiles libopus from the release sources located through `OPUS_SOURCE_ROOT` into a static
+//! archive linked into the library.
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    thread,
+};
+
+/// The libopus release the player decodes with: the one the encoder of the server carries.
+const OPUS_VERSION: &str = "1.6.1";
 
 fn main() {
     if env::var_os("CARGO_FEATURE_ASIO").is_some()
@@ -13,6 +23,9 @@ fn main() {
     }
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         build_alsa();
+    }
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        build_opus();
     }
 }
 
@@ -211,6 +224,142 @@ fn build_coreaudio() {
     for framework in ["AudioToolbox", "CoreAudio", "CoreFoundation"] {
         println!("cargo:rustc-link-lib=framework={framework}");
     }
+}
+
+/// Compiles the float decoder and encoder of libopus, without the deep-learning extensions and
+/// with portable C only, from the source lists of the release's own makefiles. The compiler,
+/// its flags and the archiver are the target's, as cargo-ndk sets them.
+fn build_opus() {
+    let target = env::var("TARGET").expect("Cargo TARGET");
+    // cargo-ndk names the variables of the target with its triple as is or with underscores.
+    let names = [target.clone(), target.replace('-', "_")];
+    let variable = |tool: &str| {
+        names
+            .iter()
+            .map(|triple| format!("{tool}_{triple}"))
+            .inspect(|name| println!("cargo:rerun-if-env-changed={name}"))
+            .find_map(env::var_os)
+    };
+    println!("cargo:rerun-if-env-changed=OPUS_SOURCE_ROOT");
+    let root = PathBuf::from(
+        env::var_os("OPUS_SOURCE_ROOT")
+            .expect("opus requires explicit OPUS_SOURCE_ROOT; no source download"),
+    );
+    let version = fs::read_to_string(root.join("package_version"))
+        .expect("read package_version of OPUS_SOURCE_ROOT");
+    assert_eq!(
+        version.trim(),
+        format!("PACKAGE_VERSION=\"{OPUS_VERSION}\""),
+        "OPUS_SOURCE_ROOT is not libopus {OPUS_VERSION}"
+    );
+    let cc = variable("CC").expect("opus requires explicit target CC");
+    let ar = variable("AR").expect("opus requires explicit target AR");
+    let cflags = variable("CFLAGS")
+        .map(|flags| flags.into_string().expect("target CFLAGS UTF-8"))
+        .unwrap_or_default();
+    let mut sources = Vec::new();
+    for (list, names) in [
+        ("celt_sources.mk", &["CELT_SOURCES"][..]),
+        (
+            "silk_sources.mk",
+            &["SILK_SOURCES", "SILK_SOURCES_FLOAT"][..],
+        ),
+        (
+            "opus_sources.mk",
+            &["OPUS_SOURCES", "OPUS_SOURCES_FLOAT"][..],
+        ),
+    ] {
+        let path = root.join(list);
+        println!("cargo:rerun-if-changed={}", path.display());
+        let text = fs::read_to_string(&path).expect("read libopus source list");
+        // A list is `NAME = \` followed by one source per line, each but the last ending in `\`.
+        for name in names {
+            let mut lines = text
+                .lines()
+                .skip_while(|line| line.split('=').next().map(str::trim) != Some(*name));
+            assert!(lines.next().is_some(), "{list} has no {name}");
+            for line in lines {
+                let source = line.trim().trim_end_matches('\\').trim();
+                if source.is_empty() {
+                    break;
+                }
+                sources.push(source.to_owned());
+                if !line.trim_end().ends_with('\\') {
+                    break;
+                }
+            }
+        }
+    }
+    assert!(
+        sources.iter().any(|source| source == "src/opus_decoder.c"),
+        "libopus source lists without the decoder"
+    );
+    let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR")).join("opus");
+    fs::create_dir_all(&out).expect("create the libopus object directory");
+    let objects: Vec<PathBuf> = sources
+        .iter()
+        .map(|source| out.join(source.replace(['/', '.'], "_") + ".o"))
+        .collect();
+    let compile = |source: &str, object: &Path| -> Child {
+        Command::new(&cc)
+            .args(cflags.split_whitespace())
+            .args([
+                "-std=gnu99",
+                "-O2",
+                "-fPIC",
+                "-fvisibility=hidden",
+                "-fstack-protector-strong",
+                "-D_FORTIFY_SOURCE=2",
+                "-DOPUS_BUILD",
+                "-DVAR_ARRAYS",
+                "-DENABLE_HARDENING",
+                "-DHAVE_LRINT",
+                "-DHAVE_LRINTF",
+            ])
+            .args(
+                ["include", ".", "celt", "silk", "silk/float", "dnn"].map(|dir| {
+                    let mut flag = std::ffi::OsString::from("-I");
+                    flag.push(root.join(dir));
+                    flag
+                }),
+            )
+            .arg("-c")
+            .arg(root.join(source))
+            .arg("-o")
+            .arg(object)
+            .spawn()
+            .expect("execute libopus CC")
+    };
+    let parallel = thread::available_parallelism().map_or(1, usize::from);
+    for (sources, objects) in sources.chunks(parallel).zip(objects.chunks(parallel)) {
+        let children: Vec<Child> = sources
+            .iter()
+            .zip(objects)
+            .map(|(source, object)| compile(source, object))
+            .collect();
+        for mut child in children {
+            assert!(
+                child.wait().expect("wait for libopus CC").success(),
+                "libopus compilation failed"
+            );
+        }
+    }
+    let archive = out.join("libluxoutput_opus.a");
+    // A rebuild replaces the archive instead of adding to it.
+    if archive.exists() {
+        fs::remove_file(&archive).expect("remove the old libopus archive");
+    }
+    assert!(
+        Command::new(ar)
+            .arg("crs")
+            .arg(&archive)
+            .args(&objects)
+            .status()
+            .expect("execute libopus AR")
+            .success(),
+        "libopus archive failed"
+    );
+    link_archive(archive);
 }
 
 fn link_archive(path: PathBuf) {

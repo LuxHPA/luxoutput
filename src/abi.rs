@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Version of the interface.
-const ABI_VERSION: u32 = 8;
+const ABI_VERSION: u32 = 9;
 
 #[repr(C)]
 pub struct lux_config {
@@ -136,6 +136,10 @@ pub struct lux_event {
 }
 /// The opaque output handle.
 pub struct lux_output(Output);
+
+/// The opaque handle of an Opus decoder.
+#[cfg(target_os = "android")]
+pub struct lux_opus(crate::opus::Decoder);
 
 /// The Android APIs the library needs, implemented by the application. Each callback that
 /// replies returns 0 with its result in `reply`, or nonzero after calling `reply` with why it
@@ -1254,6 +1258,86 @@ pub unsafe extern "C" fn lux_android_verify(
         // SAFETY: as the caller guarantees.
         unsafe { reply(callback, context, &json) }
     })
+}
+
+/// Creates a stereo Opus decoder at 48 kHz and stores its handle in `decoder`.
+///
+/// # Safety
+/// `decoder` is writable.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lux_opus_create(decoder: *mut *mut lux_opus) -> i32 {
+    finish(|| {
+        if decoder.is_null() {
+            return Err(invalid("no decoder"));
+        }
+        let created = Box::into_raw(Box::new(lux_opus(crate::opus::Decoder::new()?)));
+        // SAFETY: as the caller guarantees.
+        unsafe { *decoder = created };
+        Ok(())
+    })
+}
+
+/// Decodes one Opus packet of `length` bytes into `pcm`, interleaved float of at most
+/// `capacity` frames, and stores the frames decoded in `frames`.
+///
+/// # Safety
+/// `decoder` is a handle of `lux_opus_create`; `packet` holds `length` bytes; `pcm` holds
+/// `capacity` stereo frames; `frames` is writable.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lux_opus_decode(
+    decoder: *mut lux_opus,
+    packet: *const u8,
+    length: usize,
+    pcm: *mut f32,
+    capacity: u32,
+    frames: *mut u32,
+) -> i32 {
+    finish(|| {
+        // SAFETY: as the caller guarantees.
+        let decoder = unsafe { decoder.as_mut() }.ok_or_else(|| invalid("no decoder"))?;
+        if packet.is_null() || length == 0 || pcm.is_null() || frames.is_null() {
+            return Err(invalid("no packet or no PCM buffer"));
+        }
+        // SAFETY: as the caller guarantees.
+        let packet = unsafe { std::slice::from_raw_parts(packet, length) };
+        // SAFETY: as the caller guarantees.
+        let pcm = unsafe {
+            std::slice::from_raw_parts_mut(pcm, capacity as usize * crate::opus::CHANNELS)
+        };
+        let decoded = decoder.0.decode(packet, pcm)?;
+        // SAFETY: as the caller guarantees; the frames fit the capacity, a u32.
+        unsafe { *frames = decoded as u32 };
+        Ok(())
+    })
+}
+
+/// Returns an Opus decoder to the start of a stream.
+///
+/// # Safety
+/// `decoder` is a handle of `lux_opus_create`.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lux_opus_reset(decoder: *mut lux_opus) -> i32 {
+    finish(|| {
+        // SAFETY: as the caller guarantees.
+        let decoder = unsafe { decoder.as_mut() }.ok_or_else(|| invalid("no decoder"))?;
+        decoder.0.reset()
+    })
+}
+
+/// Destroys an Opus decoder; NULL does nothing.
+///
+/// # Safety
+/// `decoder` is NULL or a handle of `lux_opus_create`, destroyed once.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lux_opus_destroy(decoder: *mut lux_opus) {
+    if !decoder.is_null() {
+        // SAFETY: as the caller guarantees, the handle came from `Box::into_raw`.
+        drop(unsafe { Box::from_raw(decoder) });
+    }
 }
 
 #[cfg(test)]

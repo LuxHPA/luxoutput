@@ -25,6 +25,10 @@ The `asio` feature, or `-p:LuxOutputAsio=true` on the .NET build, adds ASIO on W
 `ASIO_SDK_ROOT` naming the Steinberg ASIO SDK, and `CXX` and `AR` naming the C++ compiler and the
 archiver of the target.
 
+On Android the library carries the Opus decoder of LuxDroid: the build compiles libopus 1.6.1 from
+the extracted sources of its release, which `OPUS_SOURCE_ROOT` names, with the compiler and the
+archiver cargo-ndk sets for the target.
+
 ## License
 
 GPL-3.0-or-later, see [LICENSE](LICENSE).
