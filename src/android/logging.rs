@@ -231,10 +231,10 @@ fn writer() {
         while QUEUE.pop(|entry| {
             sink::platform(entry.level, entry.text());
             let level = match entry.level {
-                Level::Error | Level::Warn => events::Level::Warn,
+                Level::Error => events::Level::Error,
+                Level::Warn => events::Level::Warn,
                 Level::Info => events::Level::Info,
-                Level::Debug => events::Level::Debug,
-                Level::Trace => events::Level::Sdebug,
+                Level::Debug | Level::Trace => events::Level::Debug,
             };
             if events::enabled(level) {
                 events::emit(

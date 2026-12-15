@@ -2,7 +2,7 @@
 //! qualifies the hardware volume of a uaudio(4) unit.
 use super::{Error, sys};
 use crate::{
-    events::log_warn,
+    events::log_error,
     format::{
         Access, Capabilities, DeviceQuery, DsdFormat, FixedGain, HardwareLevel, PcmFormat,
         PcmSupport, Representation, VolumeError,
@@ -336,7 +336,7 @@ impl HardwareVolume {
             .mixer
             .set_level(sys::SOUND_MIXER_VOLUME, left | right << 8)
         {
-            log_warn!(
+            log_error!(
                 "mixer vol {left}/{right}: {}; level read back unchanged",
                 std::io::Error::from_raw_os_error(e)
             );

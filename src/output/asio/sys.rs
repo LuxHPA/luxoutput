@@ -7,7 +7,7 @@ use super::{
     stream::{CallbackState, Progress},
 };
 use crate::{
-    events::{log_info, log_warn},
+    events::{log_error, log_info, log_warn},
     output::wasapi::Signal,
 };
 use std::{cell::UnsafeCell, ffi::c_void, marker::PhantomData, rc::Rc, sync::Arc, time::Duration};
@@ -286,7 +286,7 @@ impl Drop for Native {
                 result => {
                     self.ptr = std::ptr::null_mut();
                     if result != 0 {
-                        log_warn!("{}", Error::Teardown(result));
+                        log_error!("{}", Error::Teardown(result));
                     }
                 }
             }
@@ -365,7 +365,7 @@ unsafe fn open_context(
                 11 => "reading the latencies",
                 _ => "completing the open",
             };
-            log_warn!("ASIO open at {rate} failed {step} (code {error})");
+            log_error!("ASIO open at {rate} failed {step} (code {error})");
             return Err(Error::Open(error));
         }
         let representation = representation(out.sample_type, binding)?;

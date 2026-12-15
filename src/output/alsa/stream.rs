@@ -7,7 +7,7 @@ use super::{
     sys,
 };
 use crate::{
-    events::{log_debug, log_info, log_sdebug, log_warn},
+    events::{log_debug, log_error, log_info},
     format::{Access, FixedGain, Followed, HardwareLevel, VolumeError},
     stream::{
         Config, Failure, Latency, Opened, Position, Reader, Shared, Sink, VolumeMode, now_ns,
@@ -107,7 +107,7 @@ impl Stream {
             return Err(Error::Native(code));
         }
         if code != -libc::EPIPE && code != -libc::ESTRPIPE {
-            log_warn!("recover failed: {}", sys::strerror(code));
+            log_error!("recover failed: {}", sys::strerror(code));
             return Ok(());
         }
         let cause = if code == -libc::EPIPE {
@@ -119,7 +119,7 @@ impl Stream {
         match self.device.pcm.prepare() {
             Ok(()) => self.restart(),
             Err(e) if e == -libc::ENODEV => return Err(Error::Native(e)),
-            Err(e) => log_warn!("{cause} recover failed: {}", sys::strerror(e)),
+            Err(e) => log_error!("{cause} recover failed: {}", sys::strerror(e)),
         }
         Ok(())
     }
@@ -193,7 +193,6 @@ impl Stream {
                 return Ok(false);
             }
         };
-        log_sdebug!("wrote {n} frames");
         self.pending -= n;
         self.offset += n;
         self.submitted += n;

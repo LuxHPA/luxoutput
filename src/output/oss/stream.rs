@@ -5,7 +5,6 @@ use super::{
     device::{Device, HardwareVolume},
 };
 use crate::{
-    events::log_sdebug,
     format::{FixedGain, Followed, HardwareLevel, VolumeError},
     stream::{Failure, Opened, Position, Reader, Shared, Sink, now_ns},
 };
@@ -117,7 +116,6 @@ impl Sink for Stream {
         }
         self.pending.start += written;
         let n = written as u64 / self.stride;
-        log_sdebug!("wrote {n} frames");
         self.written += n;
         self.publish();
         Ok(n != 0)

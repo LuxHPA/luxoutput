@@ -4,7 +4,7 @@
 #![allow(unsafe_code)]
 use super::{Error, device::*};
 use crate::{
-    events::{Level, enabled, log_info, log_warn},
+    events::{Level, enabled, log_error, log_info},
     format::{Access, FixedGain, HardwareLevel, Representation, VolumeError},
     output::volume::{endpoint_db_scale, qualify_endpoint_range, qualify_endpoint_readback},
     stream::VolumeMode,
@@ -345,7 +345,7 @@ impl EndpointVolume {
             });
             // A level the driver rejects is logged; the level read back is reported.
             if let Err(e) = written {
-                log_warn!(
+                log_error!(
                     "endpoint volume {values:?} dB: HRESULT {:#010x} {e}; level read back",
                     e.code().0 as u32
                 );

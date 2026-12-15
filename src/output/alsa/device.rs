@@ -2,7 +2,7 @@
 //! PCMs and controls and reads what a PCM takes.
 use super::{Error, control::CONTROL, sys};
 use crate::{
-    events::{log_debug, log_info, log_warn},
+    events::{log_debug, log_error, log_info},
     format::{
         Access, BitstreamMode, DeviceQuery, DsdFormat, FixedGain, Followed, HardwareLevel,
         PcmFormat, Representation,
@@ -229,7 +229,7 @@ impl Device {
                     }
                 }
             }
-            Err(e) => log_warn!("mixer error {}: {}", device, sys::strerror(e)),
+            Err(e) => log_error!("mixer error {}: {}", device, sys::strerror(e)),
         }
     }
 }
@@ -252,11 +252,11 @@ impl Mixer {
                 following: true,
             }),
             Err(e) if e == -libc::ENOENT => {
-                log_warn!("error find selem {}", name);
+                log_error!("error find selem {}", name);
                 None
             }
             Err(e) => {
-                log_warn!("mixer error {}: {}", device, sys::strerror(e));
+                log_error!("mixer error {}: {}", device, sys::strerror(e));
                 None
             }
         }
@@ -279,7 +279,7 @@ impl Mixer {
         match self.native.get() {
             Ok(readback) => self.level(readback),
             Err(e) => {
-                log_warn!("error reading {} volume: {}", self.name, sys::strerror(e));
+                log_error!("error reading {} volume: {}", self.name, sys::strerror(e));
                 None
             }
         }
@@ -308,7 +308,7 @@ impl Mixer {
             })
             .inspect_err(|&e| {
                 self.following = false;
-                log_warn!(
+                log_error!(
                     "{} volume changes no longer followed: {}",
                     self.name,
                     sys::strerror(e)
@@ -353,7 +353,7 @@ impl Mixer {
         let readback = self
             .native
             .get()
-            .inspect_err(|&e| log_warn!("error reading {} volume: {}", self.name, sys::strerror(e)))
+            .inspect_err(|&e| log_error!("error reading {} volume: {}", self.name, sys::strerror(e)))
             .ok()?;
         self.held = Some(readback);
         self.followed(readback)
@@ -401,10 +401,10 @@ impl Mixer {
         }
         let (read, written) = self.native.set(values);
         if let Err(e) = written {
-            log_warn!("error setting {} volume: {}", self.name, sys::strerror(e));
+            log_error!("error setting {} volume: {}", self.name, sys::strerror(e));
         }
         let readback = read
-            .inspect_err(|&e| log_warn!("error reading {} volume: {}", self.name, sys::strerror(e)))
+            .inspect_err(|&e| log_error!("error reading {} volume: {}", self.name, sys::strerror(e)))
             .ok()?;
         log_debug!(
             "{} left: {:3.1}dB -> {} right: {:3.1}dB -> {}",

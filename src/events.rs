@@ -19,19 +19,19 @@ use std::{
 /// Log levels, from the least verbose.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord)]
 pub enum Level {
+    Error,
     Warn,
     Info,
     Debug,
-    Sdebug,
 }
 impl Level {
     /// The level of `lux_log_level` code `code`; above the most verbose it is the most verbose.
     pub fn from_code(code: u32) -> Self {
         match code {
-            0 => Self::Warn,
-            1 => Self::Info,
-            2 => Self::Debug,
-            _ => Self::Sdebug,
+            0 => Self::Error,
+            1 => Self::Warn,
+            2 => Self::Info,
+            _ => Self::Debug,
         }
     }
 }
@@ -237,6 +237,13 @@ macro_rules! log_at {
     };
 }
 #[cfg(not(target_os = "android"))]
+macro_rules! log_error {
+    ($($arg:tt)+) => {
+        $crate::events::log_at!(Error, $($arg)+)
+    };
+}
+#[cfg(not(target_os = "android"))]
+#[allow(unused_macros)]
 macro_rules! log_warn {
     ($($arg:tt)+) => {
         $crate::events::log_at!(Warn, $($arg)+)
@@ -253,13 +260,8 @@ macro_rules! log_debug {
         $crate::events::log_at!(Debug, $($arg)+)
     };
 }
-#[allow(unused_macros)]
-macro_rules! log_sdebug {
-    ($($arg:tt)+) => {
-        $crate::events::log_at!(Sdebug, $($arg)+)
-    };
-}
 #[cfg(not(target_os = "android"))]
-pub(crate) use log_warn;
 #[allow(unused_imports)]
-pub(crate) use {function, log_at, log_debug, log_info, log_sdebug};
+pub(crate) use {log_error, log_warn};
+#[allow(unused_imports)]
+pub(crate) use {function, log_at, log_debug, log_info};

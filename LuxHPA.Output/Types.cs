@@ -183,14 +183,14 @@ public enum AlsaFlags : uint
 /// <summary>Level of a log line of the library, from the least verbose</summary>
 public enum LogLevel : uint
 {
+    /// <summary>Errors</summary>
+    Error = 0,
     /// <summary>Warnings</summary>
-    Warn = 0,
+    Warn = 1,
     /// <summary>Information</summary>
-    Info = 1,
+    Info = 2,
     /// <summary>Debugging</summary>
-    Debug = 2,
-    /// <summary>Debugging of every transfer</summary>
-    Sdebug = 3,
+    Debug = 3,
 }
 
 /// <summary>What an output carries</summary>

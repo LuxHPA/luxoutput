@@ -8,7 +8,7 @@ use super::{
     volume::{DbControl, HardwareVolumeOffer},
 };
 use crate::{
-    events::{log_debug, log_warn},
+    events::{log_debug, log_error, log_warn},
     format::{Access, DsdFormat, FixedGain, HardwareLevel, PcmFormat, Representation, VolumeError},
     stream::Reader,
 };
@@ -650,7 +650,7 @@ pub(super) fn set_device_volume(
             return Err(VolumeError::Native);
         }
         if write_status != 0 {
-            log_warn!(
+            log_error!(
                 "volume {:?} dB on element {}: OSStatus {write_status}; level read back",
                 setting.decibels,
                 setting.element

@@ -113,10 +113,10 @@ extern "C" {
 #define LUX_ALSA_PCM_BRIDGE 2u  /* open PCM at 44.1 kHz on a native DSD transition */
 
 /* Log levels, from the least verbose. */
-#define LUX_LOG_WARN 0u   /* warnings */
-#define LUX_LOG_INFO 1u   /* information */
-#define LUX_LOG_DEBUG 2u  /* debugging */
-#define LUX_LOG_SDEBUG 3u /* debugging of every transfer; higher levels count as this one */
+#define LUX_LOG_ERROR 0u /* errors */
+#define LUX_LOG_WARN 1u  /* warnings */
+#define LUX_LOG_INFO 2u  /* information */
+#define LUX_LOG_DEBUG 3u /* debugging; higher levels count as this one */
 
 /* The device to open or query and the backend parameters. A zero field takes the default
  * of the backend. */
