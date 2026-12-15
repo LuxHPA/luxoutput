@@ -2,8 +2,9 @@
 //! set on a control outside the player, and its log lines. The service thread, which also
 //! follows the hardware volume controls, hands them to the callback the application installs:
 //! its own events directly, those of the other threads through a queue of 256. A log line
-//! that finds the queue full is dropped and counted, so that no thread waits for the log, and
-//! the service thread reports the count; the other events wait for room.
+//! that finds the queue full is dropped and counted, so that no audio thread waits for the log,
+//! and the service thread reports the count; the other events, and the lines of the Android
+//! log writer, wait for room.
 use crate::format::Followed;
 use std::{
     cell::Cell,
@@ -150,6 +151,24 @@ pub fn install(callback: Option<Callback>, level: Level) {
 /// counted, any other event waits for room. The service thread delivers its own events at
 /// once. Without a callback the event is discarded.
 pub fn send(event: Event) {
+    queue(event, false);
+}
+
+/// Queues `event` as [`send`] does, but a log line waits for room too: the Android log writer,
+/// which is no audio thread, hands its lines on without losing them.
+#[cfg(any(
+    target_os = "android",
+    all(test, any(target_os = "linux", target_os = "macos"))
+))]
+pub fn emit_waiting(level: Level, function: &'static str, line: u32, args: fmt::Arguments<'_>) {
+    let mut record = Record::new(level, function, line);
+    let _ = fmt::write(&mut record, args);
+    queue(Event::Log(record), true);
+}
+
+/// Delivers `event` on the service thread, or queues it, a log line without waiting unless
+/// `wait`.
+fn queue(event: Event, wait: bool) {
     if !INSTALLED.load(Ordering::Acquire) {
         return;
     }
@@ -159,7 +178,7 @@ pub fn send(event: Event) {
     }
     let queue = start();
     match event {
-        Event::Log(_) => {
+        Event::Log(_) if !wait => {
             if let Err(TrySendError::Full(_)) = queue.try_send(event) {
                 DROPPED.fetch_add(1, Ordering::Relaxed);
             }

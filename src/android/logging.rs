@@ -245,7 +245,7 @@ fn writer() {
             sink::platform(entry.level, entry.text());
             let level = level(entry.level);
             if events::enabled(level) {
-                events::emit(
+                events::emit_waiting(
                     level,
                     entry.function,
                     entry.line,
@@ -261,7 +261,7 @@ fn writer() {
                 format!("luxoutput::android::logging: {dropped} log records dropped, queue full");
             sink::platform(Level::Warn, &text);
             if events::enabled(events::Level::Warn) {
-                events::emit(
+                events::emit_waiting(
                     events::Level::Warn,
                     module_path!(),
                     line!(),

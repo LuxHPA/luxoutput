@@ -429,12 +429,14 @@ pub(crate) fn list(mixer: Option<&str>) -> Result<Vec<(String, String, u32)>, i3
     Ok(rows)
 }
 
-/// Period of the ALSA library messages: the first of a period goes to the log, the others are
-/// counted and summed up once it ends.
+/// Period of the repeats of an ALSA library message: the message goes to the log, its repeats
+/// within the period are counted and summed up once it ends or another message comes.
 const ALSA_PERIOD_NS: u64 = 10_000_000_000;
 /// When the last ALSA message went to the log, on [`crate::stream::now_ns`].
 static ALSA_LOGGED: AtomicU64 = AtomicU64::new(0);
-/// The ALSA messages counted since the last one in the log.
+/// The FNV-1a hash of the text of the last ALSA message in the log.
+static ALSA_TEXT: AtomicU64 = AtomicU64::new(0);
+/// The repeats of the last ALSA message counted since it went to the log.
 static ALSA_SUPPRESSED: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn alsa_log(err: i32, message: *const c_char) {
@@ -443,18 +445,23 @@ extern "C" fn alsa_log(err: i32, message: *const c_char) {
     if message.is_null() || !crate::events::enabled(level) {
         return;
     }
+    // SAFETY: the shim passes a NUL-terminated buffer that lives for this call.
+    let message = unsafe { CStr::from_ptr(message) }.to_bytes();
+    let text = message
+        .iter()
+        .fold(0xcbf2_9ce4_8422_2325_u64, |hash, &byte| {
+            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+        });
     let now = crate::stream::now_ns();
-    let last = ALSA_LOGGED.load(Ordering::Relaxed);
-    if last != 0 && now.saturating_sub(last) < ALSA_PERIOD_NS
-        || ALSA_LOGGED
-            .compare_exchange(last, now.max(1), Ordering::Relaxed, Ordering::Relaxed)
-            .is_err()
+    if text == ALSA_TEXT.load(Ordering::Relaxed)
+        && now.saturating_sub(ALSA_LOGGED.load(Ordering::Relaxed)) < ALSA_PERIOD_NS
     {
         ALSA_SUPPRESSED.fetch_add(1, Ordering::Relaxed);
         return;
     }
-    // SAFETY: the shim passes a NUL-terminated buffer that lives for this call.
-    let message = unsafe { CStr::from_ptr(message) }.to_bytes();
+    report_suppressed(true);
+    ALSA_TEXT.store(text, Ordering::Relaxed);
+    ALSA_LOGGED.store(now, Ordering::Relaxed);
     // The shim writes R2's "ALSA function:line" origin into the message.
     let mut record = Record::new(level, "", 0);
     for chunk in message.utf8_chunks() {
@@ -462,8 +469,9 @@ extern "C" fn alsa_log(err: i32, message: *const c_char) {
     }
     crate::events::send(Event::Log(record));
 }
-/// Sums up the ALSA messages counted, once their period has ended or, with `now`, at once.
-/// Called by the owner thread at every turn, and at the close: one load while there are none.
+/// Sums up the repeats of the last ALSA message, once its period has ended or, with `now`, at
+/// once. Called by the owner thread at every turn, at the close and before another message: one
+/// load while there are none.
 pub(crate) fn report_suppressed(now: bool) {
     if ALSA_SUPPRESSED.load(Ordering::Relaxed) == 0
         || !now
@@ -474,7 +482,7 @@ pub(crate) fn report_suppressed(now: bool) {
     }
     let suppressed = ALSA_SUPPRESSED.swap(0, Ordering::Relaxed);
     if suppressed > 0 {
-        crate::events::log_info!("{suppressed} more ALSA messages");
+        crate::events::log_info!("{suppressed} more of the last ALSA message");
     }
 }
 
