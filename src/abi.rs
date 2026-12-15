@@ -19,7 +19,7 @@ use std::{
 };
 
 /// Version of the interface.
-const ABI_VERSION: u32 = 8;
+const ABI_VERSION: u32 = 9;
 
 #[repr(C)]
 pub struct lux_config {

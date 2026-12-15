@@ -1,7 +1,8 @@
 //! Logging of the library.
 //!
-//! Every `log` record goes to the platform log (logcat on Android, standard
-//! error elsewhere) and to the log events of the library. Any
+//! Every `log` record up to the level installed with the event callback goes
+//! to the platform log (logcat on Android, standard error elsewhere) and to
+//! the log events of the library. Any
 //! thread can log, audio threads included: a record is formatted into a
 //! preallocated slot of a lock-free queue, with no allocation and no lock,
 //! and a writer thread drains the queue. When the queue is full the record
@@ -57,13 +58,15 @@ pub fn init() {
 struct Logger;
 
 impl Log for Logger {
-    fn enabled(&self, _metadata: &Metadata) -> bool {
-        true
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        events::within(level(metadata.level()))
     }
 
     fn log(&self, record: &Record) {
         // Debug and trace records of the dependencies are not about audio.
-        if record.target().starts_with("luxoutput") || record.level() <= Level::Info {
+        if self.enabled(record.metadata())
+            && (record.target().starts_with("luxoutput") || record.level() <= Level::Info)
+        {
             QUEUE.push(record);
         }
     }
@@ -225,17 +228,22 @@ impl Queue {
     }
 }
 
+/// The level of the log events for a `log` level.
+fn level(level: Level) -> events::Level {
+    match level {
+        Level::Error => events::Level::Error,
+        Level::Warn => events::Level::Warn,
+        Level::Info => events::Level::Info,
+        Level::Debug | Level::Trace => events::Level::Debug,
+    }
+}
+
 fn writer() {
     loop {
         let mut handled = 0;
         while QUEUE.pop(|entry| {
             sink::platform(entry.level, entry.text());
-            let level = match entry.level {
-                Level::Error => events::Level::Error,
-                Level::Warn => events::Level::Warn,
-                Level::Info => events::Level::Info,
-                Level::Debug | Level::Trace => events::Level::Debug,
-            };
+            let level = level(entry.level);
             if events::enabled(level) {
                 events::emit(
                     level,

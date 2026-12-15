@@ -12,7 +12,7 @@ internal static unsafe partial class Native
     internal const string LIBRARY = "luxoutput";
 
     /// <summary>The interface version this binding was written for</summary>
-    internal const uint ABI_VERSION = 8;
+    internal const uint ABI_VERSION = 9;
 
     /// <summary>The <c>LUX_EVENT_LOST</c> kind of a <see cref="Event"/>: an output stopped on a failure</summary>
     internal const uint EVENT_LOST = 1;

@@ -25,7 +25,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; lux_abi_version returns the version the library implements. */
-#define LUX_ABI_VERSION 8u
+#define LUX_ABI_VERSION 9u
 
 /* Results. */
 #define LUX_OK 0                 /* the call succeeded */

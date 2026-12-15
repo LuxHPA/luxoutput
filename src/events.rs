@@ -1,17 +1,18 @@
 //! What the library tells the application from its service thread: an output lost, a volume
 //! set on a control outside the player, and its log lines. The service thread, which also
 //! follows the hardware volume controls, hands them to the callback the application installs:
-//! its own events directly, those of the other threads through a queue of 256, where a thread
-//! that finds the queue full waits for room.
+//! its own events directly, those of the other threads through a queue of 256. A log line
+//! that finds the queue full is dropped and counted, so that no thread waits for the log, and
+//! the service thread reports the count; the other events wait for room.
 use crate::format::Followed;
 use std::{
     cell::Cell,
     ffi::c_void,
     fmt,
     sync::{
-        Mutex, Once,
-        atomic::{AtomicBool, AtomicU8, Ordering},
-        mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
+        Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     },
     time::{Duration, Instant, SystemTime},
 };
@@ -108,8 +109,10 @@ unsafe impl Send for Callback {}
 static LEVEL: AtomicU8 = AtomicU8::new(0);
 static INSTALLED: AtomicBool = AtomicBool::new(false);
 static CALLBACK: Mutex<Option<Callback>> = Mutex::new(None);
-static QUEUE: Mutex<Option<SyncSender<Event>>> = Mutex::new(None);
-static SERVICE: Once = Once::new();
+/// The queue of the service thread, created with the thread.
+static QUEUE: OnceLock<SyncSender<Event>> = OnceLock::new();
+/// The log lines dropped on a full queue since the service thread last reported them.
+static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// The hardware volume controls the service thread follows.
 pub type Follower = Box<dyn FnMut() -> Option<Followed> + Send>;
 static FOLLOWERS: Mutex<Vec<(usize, Follower)>> = Mutex::new(Vec::new());
@@ -125,6 +128,16 @@ pub fn enabled(level: Level) -> bool {
     INSTALLED.load(Ordering::Relaxed) && level as u8 <= LEVEL.load(Ordering::Relaxed)
 }
 
+/// Whether lines of `level` pass the level installed, with a callback or without: one relaxed
+/// load.
+#[cfg(any(
+    target_os = "android",
+    all(test, any(target_os = "linux", target_os = "macos"))
+))]
+pub fn within(level: Level) -> bool {
+    level as u8 <= LEVEL.load(Ordering::Relaxed)
+}
+
 /// Makes `callback` the destination of every event, or none, with lines up to `level`.
 pub fn install(callback: Option<Callback>, level: Level) {
     start();
@@ -133,8 +146,9 @@ pub fn install(callback: Option<Callback>, level: Level) {
     *CALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = callback;
 }
 
-/// Queues `event` for the service thread, waiting while the queue is full; the service thread
-/// delivers its own events at once. Without a callback the event is discarded.
+/// Queues `event` for the service thread: a log line that finds the queue full is dropped and
+/// counted, any other event waits for room. The service thread delivers its own events at
+/// once. Without a callback the event is discarded.
 pub fn send(event: Event) {
     if !INSTALLED.load(Ordering::Acquire) {
         return;
@@ -143,10 +157,16 @@ pub fn send(event: Event) {
         deliver(&event);
         return;
     }
-    start();
-    let queue = QUEUE.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    if let Some(queue) = queue {
-        let _ = queue.send(event);
+    let queue = start();
+    match event {
+        Event::Log(_) => {
+            if let Err(TrySendError::Full(_)) = queue.try_send(event) {
+                DROPPED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        _ => {
+            let _ = queue.send(event);
+        }
     }
 }
 
@@ -166,19 +186,20 @@ pub fn follow(key: usize, follow: Follower) {
     followers.push((key, follow));
 }
 
-/// Starts the service thread once.
-fn start() {
-    SERVICE.call_once(|| {
+/// Starts the service thread once; the queue of the thread.
+fn start() -> &'static SyncSender<Event> {
+    QUEUE.get_or_init(|| {
         let (queue, events) = mpsc::sync_channel(256);
-        *QUEUE.lock().unwrap_or_else(|e| e.into_inner()) = Some(queue);
         // The thread lives as long as the process: the queue sender stays in QUEUE.
         let _ = std::thread::Builder::new()
             .name("luxoutput-service".into())
             .spawn(move || serve(events));
-    });
+        queue
+    })
 }
 
-/// Hands the queued events to the callback, and every 10 ms reads the controls followed.
+/// Hands the queued events to the callback, and every 10 ms reads the controls followed and
+/// reports the log lines dropped.
 fn serve(events: Receiver<Event>) {
     const PERIOD: Duration = Duration::from_millis(10);
     SERVICE_THREAD.set(true);
@@ -191,6 +212,12 @@ fn serve(events: Receiver<Event>) {
         }
         if Instant::now() >= next {
             next = Instant::now() + PERIOD;
+            let dropped = DROPPED.swap(0, Ordering::Relaxed);
+            if dropped > 0 {
+                let mut record = Record::new(Level::Warn, "luxoutput::events::serve", line!());
+                let _ = fmt::write(&mut record, format_args!("{dropped} log lines dropped"));
+                deliver(&Event::Log(record));
+            }
             // The followers run outside the lock: one may register a follower again.
             let mut current =
                 std::mem::take(&mut *FOLLOWERS.lock().unwrap_or_else(|e| e.into_inner()));
@@ -265,3 +292,60 @@ pub(crate) use {function, log_at, log_debug, log_info};
 #[cfg(not(target_os = "android"))]
 #[allow(unused_imports)]
 pub(crate) use {log_error, log_warn};
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+    use std::sync::{Condvar, atomic::AtomicUsize};
+
+    static HELD: (Mutex<bool>, Condvar) = (Mutex::new(true), Condvar::new());
+    static SEEN: AtomicUsize = AtomicUsize::new(0);
+    static REPORTED: AtomicBool = AtomicBool::new(false);
+
+    /// Holds the service thread on the first line until the test lets it go, then notes the
+    /// report of the lines dropped.
+    unsafe extern "C" fn held(_: *mut c_void, event: *const crate::abi::lux_event) {
+        // SAFETY: the library passes a valid event whose message lives for the call.
+        let message = unsafe { (*event).message };
+        if !message.is_null()
+            && unsafe { CStr::from_ptr(message) }
+                .to_string_lossy()
+                .ends_with("log lines dropped")
+        {
+            REPORTED.store(true, Ordering::SeqCst);
+        }
+        SEEN.fetch_add(1, Ordering::SeqCst);
+        let (lock, released) = &HELD;
+        let mut held = lock.lock().unwrap();
+        while *held {
+            held = released.wait(held).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_full_queue_drops_and_counts_log_lines_without_waiting() {
+        install(
+            Some(Callback {
+                function: held,
+                context: std::ptr::null_mut(),
+            }),
+            Level::Debug,
+        );
+        let started = Instant::now();
+        for n in 0..1000 {
+            emit(Level::Debug, "test", line!(), format_args!("line {n}"));
+        }
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert!(SEEN.load(Ordering::SeqCst) <= 1);
+        *HELD.0.lock().unwrap() = false;
+        HELD.1.notify_all();
+        let waited = Instant::now();
+        while !REPORTED.load(Ordering::SeqCst) && waited.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        install(None, Level::Error);
+        assert!(REPORTED.load(Ordering::SeqCst));
+    }
+}
