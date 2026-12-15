@@ -353,7 +353,9 @@ impl Mixer {
         let readback = self
             .native
             .get()
-            .inspect_err(|&e| log_error!("error reading {} volume: {}", self.name, sys::strerror(e)))
+            .inspect_err(|&e| {
+                log_error!("error reading {} volume: {}", self.name, sys::strerror(e))
+            })
             .ok()?;
         self.held = Some(readback);
         self.followed(readback)
@@ -404,7 +406,9 @@ impl Mixer {
             log_error!("error setting {} volume: {}", self.name, sys::strerror(e));
         }
         let readback = read
-            .inspect_err(|&e| log_error!("error reading {} volume: {}", self.name, sys::strerror(e)))
+            .inspect_err(|&e| {
+                log_error!("error reading {} volume: {}", self.name, sys::strerror(e))
+            })
             .ok()?;
         log_debug!(
             "{} left: {:3.1}dB -> {} right: {:3.1}dB -> {}",

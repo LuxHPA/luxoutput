@@ -275,7 +275,8 @@ pub(crate) fn dump() -> Result<String, Failure> {
     let engine = engine().map_err(invalid)?;
     let catalog = lock(&engine.catalog);
     let system = &catalog.system;
-    let _ = writeln!(out, 
+    let _ = writeln!(
+        out,
         "device: {} {} ({}), Android {} (API {}), build {}",
         system.manufacturer,
         system.model,
@@ -295,11 +296,10 @@ pub(crate) fn dump() -> Result<String, Failure> {
         }
     }
     for pairing in &catalog.pairings {
-        let _ = writeln!(out, 
+        let _ = writeln!(
+            out,
             "android device {} and usb device {} are one output: {}",
-            pairing.android,
-            pairing.usb,
-            pairing.rule
+            pairing.android, pairing.usb, pairing.rule
         );
     }
     for endpoint in catalog.endpoints() {
@@ -328,7 +328,8 @@ pub(crate) fn dump() -> Result<String, Failure> {
                 }
             })
             .collect();
-        let _ = writeln!(out, 
+        let _ = writeln!(
+            out,
             "output {}: {}, drivers: {}",
             output.id,
             output.name,

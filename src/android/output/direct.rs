@@ -107,7 +107,8 @@ pub(crate) fn read_routes(platform: &dyn Platform) -> Option<AudioRoutes> {
 /// Writes the audio routes to `out`, a line per mix port and per patch.
 pub(crate) fn write_routes(out: &mut String, owner: &str, routes: &AudioRoutes) {
     for port in &routes.mix_ports {
-        let _ = writeln!(out, 
+        let _ = writeln!(
+            out,
             "{owner}: mix port {} \"{}\": I/O handle {}, role {}, active {}",
             port.id,
             port.name,
@@ -138,7 +139,8 @@ pub(crate) fn write_routes(out: &mut String, owner: &str, routes: &AudioRoutes) 
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        let _ = writeln!(out, 
+        let _ = writeln!(
+            out,
             "{owner}: patch {} -> {}",
             ends(&patch.sources),
             ends(&patch.sinks)

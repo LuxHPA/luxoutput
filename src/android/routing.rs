@@ -52,7 +52,12 @@ fn write_policy(out: &mut String, policy: &AudioPolicy) {
                 if part == 0 {
                     let _ = writeln!(out, "policy {}:{}: {piece}", file.path, number + 1);
                 } else {
-                    let _ = writeln!(out, "policy {}:{} (continued): {piece}", file.path, number + 1);
+                    let _ = writeln!(
+                        out,
+                        "policy {}:{} (continued): {piece}",
+                        file.path,
+                        number + 1
+                    );
                 }
             }
         }

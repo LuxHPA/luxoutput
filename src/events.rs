@@ -260,8 +260,8 @@ macro_rules! log_debug {
         $crate::events::log_at!(Debug, $($arg)+)
     };
 }
+#[allow(unused_imports)]
+pub(crate) use {function, log_at, log_debug, log_info};
 #[cfg(not(target_os = "android"))]
 #[allow(unused_imports)]
 pub(crate) use {log_error, log_warn};
-#[allow(unused_imports)]
-pub(crate) use {function, log_at, log_debug, log_info};
