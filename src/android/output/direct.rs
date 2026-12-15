@@ -21,6 +21,8 @@
 //! The policy decides in all three cases; the stream reports what was
 //! requested, what was granted and the evidence about the path.
 
+use std::fmt::Write;
+
 use crate::android::names;
 use crate::android::platform::{AndroidDevice, AudioRoutes, Platform};
 use crate::android::policy::AudioPolicy;
@@ -102,10 +104,10 @@ pub(crate) fn read_routes(platform: &dyn Platform) -> Option<AudioRoutes> {
     }
 }
 
-/// Logs the audio routes, one record per mix port and per patch.
-pub(crate) fn log_routes(owner: &str, routes: &AudioRoutes) {
+/// Writes the audio routes to `out`, a line per mix port and per patch.
+pub(crate) fn write_routes(out: &mut String, owner: &str, routes: &AudioRoutes) {
     for port in &routes.mix_ports {
-        log::info!(
+        let _ = writeln!(out, 
             "{owner}: mix port {} \"{}\": I/O handle {}, role {}, active {}",
             port.id,
             port.name,
@@ -136,7 +138,7 @@ pub(crate) fn log_routes(owner: &str, routes: &AudioRoutes) {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
-        log::info!(
+        let _ = writeln!(out, 
             "{owner}: patch {} -> {}",
             ends(&patch.sources),
             ends(&patch.sinks)

@@ -1174,13 +1174,16 @@ pub unsafe extern "C" fn lux_android_request_permission(output_id: *const c_char
     })
 }
 
+/// # Safety
+/// `callback` takes `context` during the call.
 #[cfg(any(
     target_os = "android",
     all(test, any(target_os = "linux", target_os = "macos"))
 ))]
 #[unsafe(no_mangle)]
-pub extern "C" fn lux_android_dump() -> i32 {
-    finish(crate::android::dump)
+pub unsafe extern "C" fn lux_android_dump(callback: Option<TextFn>, context: *mut c_void) -> i32 {
+    // SAFETY: as the caller guarantees.
+    finish(|| unsafe { reply(callback, context, &crate::android::dump()?) })
 }
 
 /// # Safety

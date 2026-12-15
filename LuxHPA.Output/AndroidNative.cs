@@ -152,12 +152,13 @@ public static unsafe class AndroidNative
         Native.Check(Native.LuxAndroidRequestPermission(outputId));
     }
 
-    /// <summary>Writes the whole state of the drivers to the log</summary>
+    /// <summary>The whole state of the drivers as text, a line each: the device, every output with its
+    /// specifications and the drivers that reach it, and the audio policy</summary>
+    /// <returns>The text</returns>
     /// <exception cref="OutputException">The library failed the call, for the reason it gives</exception>
-    public static void Dump()
+    public static string Dump()
     {
-        NativeOutput.RequireAbi();
-        Native.Check(Native.LuxAndroidDump());
+        return Reply(context => Native.LuxAndroidDump(&OnText, (void*)context));
     }
 
     /// <summary>The version and the build of the library</summary>

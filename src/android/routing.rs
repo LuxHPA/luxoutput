@@ -1,7 +1,9 @@
-//! Routing facts of the device for the diagnostic log: what an app can read
-//! about how Android routes audio, so that a log shows the direct outputs
-//! of a device and the switches of its vendor. Only the facts found are
-//! logged; a probe that fails logs its error once.
+//! Routing facts of the device for the dump: what an app can read about how
+//! Android routes audio, so that a dump shows the direct outputs of a device
+//! and the switches of its vendor. Only the facts found are written; a probe
+//! that fails writes its error once.
+
+use std::fmt::Write;
 
 use crate::android::output::direct;
 use crate::android::platform::Platform;
@@ -12,23 +14,25 @@ const PROPERTY_WORDS: [&str; 4] = ["audio", "offload", "hifi", "dac"];
 /// Words that mark a vendor addition to the audio framework or a setting
 /// of the built-in DAC.
 const VENDOR_WORDS: [&str; 4] = ["hifi", "dac", "quad", "lge"];
-/// Longest text of one log record of a file line.
+/// Longest text of one dump line of a file line.
 const LINE_CHARS: usize = 400;
 
-/// Logs every routing fact the app can read.
-pub(crate) fn log(platform: &dyn Platform, policy: &AudioPolicy) {
-    log_policy(policy);
-    log_properties(platform);
+/// Writes every routing fact the app can read to `out`, a line each.
+pub(crate) fn write(out: &mut String, platform: &dyn Platform, policy: &AudioPolicy) {
+    write_policy(out, policy);
+    write_properties(out, platform);
     match platform.audio_routes() {
-        Ok(Some(routes)) => direct::log_routes("audio routes", &routes),
+        Ok(Some(routes)) => direct::write_routes(out, "audio routes", &routes),
         Ok(None) => {}
-        Err(error) => log::warn!("audio routes not read: {error}"),
+        Err(error) => {
+            let _ = writeln!(out, "audio routes not read: {error}");
+        }
     }
-    log_framework(platform);
-    log_settings(platform);
+    write_framework(out, platform);
+    write_settings(out, platform);
 }
 
-fn log_policy(policy: &AudioPolicy) {
+fn write_policy(out: &mut String, policy: &AudioPolicy) {
     for file in &policy.files {
         let Ok(text) = &file.content else {
             continue;
@@ -46,20 +50,20 @@ fn log_policy(policy: &AudioPolicy) {
             for (part, piece) in chars.chunks(LINE_CHARS).enumerate() {
                 let piece: String = piece.iter().collect();
                 if part == 0 {
-                    log::info!("policy {}:{}: {piece}", file.path, number + 1);
+                    let _ = writeln!(out, "policy {}:{}: {piece}", file.path, number + 1);
                 } else {
-                    log::info!("policy {}:{} (continued): {piece}", file.path, number + 1);
+                    let _ = writeln!(out, "policy {}:{} (continued): {piece}", file.path, number + 1);
                 }
             }
         }
     }
 }
 
-fn log_properties(platform: &dyn Platform) {
+fn write_properties(out: &mut String, platform: &dyn Platform) {
     let text = match platform.system_properties() {
         Ok(text) => text,
         Err(error) => {
-            log::warn!("system properties not read: {error}");
+            let _ = writeln!(out, "system properties not read: {error}");
             return;
         }
     };
@@ -70,17 +74,17 @@ fn log_properties(platform: &dyn Platform) {
         let key = key.trim_start_matches('[');
         let value = value.trim_end_matches(']');
         if contains_any(key, &PROPERTY_WORDS) {
-            log::info!("system property {key} = {value}");
+            let _ = writeln!(out, "system property {key} = {value}");
         }
     }
 }
 
-fn log_framework(platform: &dyn Platform) {
+fn write_framework(out: &mut String, platform: &dyn Platform) {
     let classes = match platform.framework_members() {
         Ok(Some(classes)) => classes,
         Ok(None) => return,
         Err(error) => {
-            log::warn!("framework audio classes not read: {error}");
+            let _ = writeln!(out, "framework audio classes not read: {error}");
             return;
         }
     };
@@ -91,7 +95,7 @@ fn log_framework(platform: &dyn Platform) {
                 || (short == "AudioFormat" && name.starts_with("ENCODING_"))
                 || contains_any(name, &VENDOR_WORDS);
             if listed {
-                log::info!("framework {}.{name} = {value}", class.class_name);
+                let _ = writeln!(out, "framework {}.{name} = {value}", class.class_name);
             }
         }
         for member in class
@@ -99,22 +103,24 @@ fn log_framework(platform: &dyn Platform) {
             .iter()
             .filter(|member| contains_any(member, &VENDOR_WORDS))
         {
-            log::info!("framework {}.{member}", class.class_name);
+            let _ = writeln!(out, "framework {}.{member}", class.class_name);
         }
     }
 }
 
-fn log_settings(platform: &dyn Platform) {
+fn write_settings(out: &mut String, platform: &dyn Platform) {
     match platform.settings() {
         Ok(rows) => {
             for row in rows
                 .iter()
                 .filter(|row| contains_any(&row.name, &VENDOR_WORDS))
             {
-                log::info!("setting {}.{} = {}", row.table, row.name, row.value);
+                let _ = writeln!(out, "setting {}.{} = {}", row.table, row.name, row.value);
             }
         }
-        Err(error) => log::warn!("settings not read: {error}"),
+        Err(error) => {
+            let _ = writeln!(out, "settings not read: {error}");
+        }
     }
 }
 

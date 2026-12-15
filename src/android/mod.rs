@@ -19,6 +19,7 @@ mod verify;
 mod volume;
 
 use std::collections::HashMap;
+use std::fmt::Write;
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
@@ -266,14 +267,15 @@ fn refresh_usb(engine: &'static Engine) {
         .refresh(&engine.platform, &catalog.devices.usb, name);
 }
 
-/// Writes the whole state of the library to the log: device identity,
+/// The whole state of the library as text, a line each: device identity,
 /// system output, every device Android reports with its specifications and
 /// drivers, or why it is hidden, and the outputs.
-pub(crate) fn dump() -> Result<(), Failure> {
+pub(crate) fn dump() -> Result<String, Failure> {
+    let mut out = String::new();
     let engine = engine().map_err(invalid)?;
     let catalog = lock(&engine.catalog);
     let system = &catalog.system;
-    log::info!(
+    let _ = writeln!(out, 
         "device: {} {} ({}), Android {} (API {}), build {}",
         system.manufacturer,
         system.model,
@@ -282,18 +284,18 @@ pub(crate) fn dump() -> Result<(), Failure> {
         system.sdk_int,
         system.fingerprint
     );
-    log_section("system", &catalog.system_section());
-    log_section("system", &catalog.policy.section());
-    routing::log(engine.platform.as_ref(), &catalog.policy);
+    write_section(&mut out, "system", &catalog.system_section());
+    write_section(&mut out, "system", &catalog.policy.section());
+    routing::write(&mut out, engine.platform.as_ref(), &catalog.policy);
     for device in &catalog.devices.android {
         if let Some(reason) = output::hidden(device.kind) {
             let owner = format!("android device {}", device.id);
-            log::info!("{owner}: hidden from the outputs: {reason}");
-            log_section(&owner, &output::android_device_section(device));
+            let _ = writeln!(out, "{owner}: hidden from the outputs: {reason}");
+            write_section(&mut out, &owner, &output::android_device_section(device));
         }
     }
     for pairing in &catalog.pairings {
-        log::info!(
+        let _ = writeln!(out, 
             "android device {} and usb device {} are one output: {}",
             pairing.android,
             pairing.usb,
@@ -303,14 +305,14 @@ pub(crate) fn dump() -> Result<(), Failure> {
     for endpoint in catalog.endpoints() {
         let owner = format!("output {}", endpoint.id());
         for section in device_sections(engine, &catalog, endpoint) {
-            log_section(&owner, &section);
+            write_section(&mut out, &owner, &section);
         }
-        log_section(&owner, &catalog.drivers_section(endpoint));
+        write_section(&mut out, &owner, &catalog.drivers_section(endpoint));
         if let Some(output::usb::Probe::Read(snapshot)) =
             endpoint.usb().and_then(|name| engine.usb.probe_of(name))
         {
             for line in &snapshot.dump {
-                log::info!("{owner}: {line}");
+                let _ = writeln!(out, "{owner}: {line}");
             }
         }
     }
@@ -326,7 +328,7 @@ pub(crate) fn dump() -> Result<(), Failure> {
                 }
             })
             .collect();
-        log::info!(
+        let _ = writeln!(out, 
             "output {}: {}, drivers: {}",
             output.id,
             output.name,
@@ -337,7 +339,7 @@ pub(crate) fn dump() -> Result<(), Failure> {
             }
         );
     }
-    Ok(())
+    Ok(out)
 }
 
 /// The version and the build of the library.
@@ -345,9 +347,9 @@ pub(crate) fn version() -> String {
     build_info::describe()
 }
 
-fn log_section(owner: &str, section: &Section) {
+fn write_section(out: &mut String, owner: &str, section: &Section) {
     for (key, value) in &section.items {
-        log::info!("{owner}: {}: {key}: {value}", section.title);
+        let _ = writeln!(out, "{owner}: {}: {key}: {value}", section.title);
     }
 }
 

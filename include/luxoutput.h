@@ -439,8 +439,8 @@ int32_t lux_android_specs(const char *output_id, lux_text_fn callback, void *con
 int32_t lux_android_configure(const char *json);
 /* Asks the user for the permission a USB output needs. */
 int32_t lux_android_request_permission(const char *output_id);
-/* Writes the whole state of the drivers to the log. */
-int32_t lux_android_dump(void);
+/* Replies with the whole state of the drivers as text, a line each. */
+int32_t lux_android_dump(lux_text_fn callback, void *context);
 /* The version and the build of the library. */
 int32_t lux_android_version(lux_text_fn callback, void *context);
 /* Mutes or unmutes the DAC of an output of LUX_BACKEND_ANDROID_USB that plays a test file

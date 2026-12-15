@@ -217,10 +217,12 @@ internal static unsafe partial class Native
     [LibraryImport(LIBRARY, EntryPoint = "lux_android_request_permission", StringMarshalling = StringMarshalling.Utf8)]
     internal static partial int LuxAndroidRequestPermission(string outputId);
 
-    /// <summary>Writes the whole state of the drivers to the log</summary>
+    /// <summary>Replies with the whole state of the drivers as text, a line each</summary>
+    /// <param name="callback">Called with the text</param>
+    /// <param name="context">The context the callback receives</param>
     /// <returns><c>LUX_OK</c>, or the <c>LUX_ERR_*</c> code of the failure</returns>
     [LibraryImport(LIBRARY, EntryPoint = "lux_android_dump")]
-    internal static partial int LuxAndroidDump();
+    internal static partial int LuxAndroidDump(delegate* unmanaged[Cdecl]<void*, byte*, void> callback, void* context);
 
     /// <summary>Replies with the version and the build of the library</summary>
     /// <param name="callback">Called with the text</param>
