@@ -295,6 +295,7 @@ impl UacDevice {
             device.choose_terminal(terminals.first().copied());
             Ok(())
         })();
+        device.controls.summary("open");
         match probed {
             Err(error)
                 if retry && device.quirks.retries_open() && !matches!(error, Error::DeviceLost) =>
@@ -557,6 +558,7 @@ impl UacDevice {
             info!("playback path of terminal {terminal}");
             self.choose_terminal(Some(terminal));
         }
+        self.controls.summary("path selection");
         Ok(())
     }
 
@@ -778,6 +780,7 @@ impl UacDevice {
                 underrun: alt.data_underrun.readable(),
                 idle: self.quirks.release_bandwidth(config.release_bandwidth),
             };
+            self.controls.summary("stream start");
             return Stream::start(
                 self.usb.clone(),
                 plan,

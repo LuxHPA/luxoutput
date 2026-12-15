@@ -692,6 +692,7 @@ impl UacDevice {
             )?;
         }
         info!("playback path restored as found");
+        self.controls.summary("path restore");
         Ok(())
     }
 
@@ -736,12 +737,7 @@ impl UacDevice {
         if !volume.readable {
             self.known.volume(value);
         }
-        let read = self.volume_db()?;
-        info!(
-            "volume set to {:.2} dB ({value}), read back {read:.2} dB",
-            volume.db(value)
-        );
-        Ok(read)
+        self.volume_db()
     }
 
     /// Current mute: muted when every mute channel is.

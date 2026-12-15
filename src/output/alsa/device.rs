@@ -395,12 +395,6 @@ impl Mixer {
     /// The readback, or `None` when it failed; a rejected write is logged and
     /// the readback still reported.
     fn write(&mut self, values: [i64; 2], dbs: [f64; 2]) -> Option<sys::Readback> {
-        let i = self.native.info;
-        if i.db != 0 {
-            log_debug!("setting vol dB [{}..{}]", i.db_min, i.db_max);
-        } else {
-            log_debug!("setting vol raw [{}..{}]", i.raw_min, i.raw_max);
-        }
         let (read, written) = self.native.set(values);
         if let Err(e) = written {
             log_error!("error setting {} volume: {}", self.name, sys::strerror(e));

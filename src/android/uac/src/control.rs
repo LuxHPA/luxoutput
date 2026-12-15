@@ -3,12 +3,12 @@
 //! interfaces and of their endpoints, status of an entity.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use log::debug;
 
 use crate::audio::UacVersion;
-use crate::descriptor::hex;
 use crate::error::{Error, Result};
 use crate::usbfs::UsbFs;
 
@@ -97,6 +97,9 @@ pub struct Controls {
     version: UacVersion,
     interface: u8,
     delay: Duration,
+    /// Transfers done since the last summary, and those among them that failed.
+    transfers: Arc<AtomicU32>,
+    failed: Arc<AtomicU32>,
 }
 
 impl Controls {
@@ -106,10 +109,22 @@ impl Controls {
             version,
             interface,
             delay,
+            transfers: Arc::default(),
+            failed: Arc::default(),
         }
     }
 
-    /// One control transfer; a class-specific one waits the delay the
+    /// Logs how many transfers `operation` took and how many failed, then counts again.
+    pub(crate) fn summary(&self, operation: &str) {
+        let transfers = self.transfers.swap(0, Ordering::Relaxed);
+        let failed = self.failed.swap(0, Ordering::Relaxed);
+        if transfers > 0 {
+            debug!("{operation}: {transfers} control transfers, {failed} failed");
+        }
+    }
+
+    /// One control transfer, counted for the summary of the operation; a
+    /// failure goes to the log. A class-specific one waits the delay the
     /// device needs after it.
     fn transfer(
         &self,
@@ -125,12 +140,14 @@ impl Controls {
         if request_type & TYPE_MASK == TYPE_CLASS && !self.delay.is_zero() {
             std::thread::sleep(self.delay);
         }
-        let done = result.map_err(|error| Error::io("control request", error))?;
-        debug!(
-            "control {request_type:#04x} {request:#04x} value {value:#06x} index {index:#06x}: {}",
-            hex(&data[..done.min(data.len())])
-        );
-        Ok(done)
+        self.transfers.fetch_add(1, Ordering::Relaxed);
+        result.map_err(|error| {
+            self.failed.fetch_add(1, Ordering::Relaxed);
+            debug!(
+                "control {request_type:#04x} {request:#04x} value {value:#06x} index {index:#06x} failed: {error}"
+            );
+            Error::io("control request", error)
+        })
     }
 
     fn entity_index(&self, entity: u8) -> u16 {

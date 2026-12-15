@@ -546,6 +546,8 @@ struct OpenSlStream {
     format: SampleFormat,
     requested_device: i32,
     status: Mutex<Option<TrackStatus>>,
+    /// Why the status of the routing proxy was last not read; none while it reads.
+    status_failure: Mutex<Option<String>>,
     /// The ring the callback reads, once the player started.
     ring: Option<Arc<Shared>>,
     /// Highest position reported: the position returns to 0 once the queue has drained.
@@ -575,6 +577,7 @@ impl OpenSlStream {
             format,
             requested_device: request.device.id,
             status: Mutex::new(None),
+            status_failure: Mutex::new(None),
             ring: None,
             max_frames: 0,
             direct,
@@ -614,13 +617,21 @@ impl OpenSlStream {
 
     fn refresh_status(&self) -> Option<TrackStatus> {
         let proxy = self.player.proxy?;
+        // The status is read at every refresh: only a change of its outcome goes to the log.
         match self.platform.proxy_status(proxy) {
             Ok(status) => {
+                if lock(&self.status_failure).take().is_some() {
+                    log::info!("OpenSL ES routing proxy status read again");
+                }
                 *lock(&self.status) = Some(status.clone());
                 Some(status)
             }
             Err(error) => {
-                log::warn!("OpenSL ES routing proxy status: {error}");
+                let mut failure = lock(&self.status_failure);
+                if failure.as_deref() != Some(error.as_str()) {
+                    log::warn!("OpenSL ES routing proxy status: {error}");
+                    *failure = Some(error);
+                }
                 None
             }
         }

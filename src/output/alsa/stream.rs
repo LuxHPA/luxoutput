@@ -24,6 +24,8 @@ const MAXIMUM_FRAMES: u64 = 2048;
 const OWNER_POLL: Duration = Duration::from_millis(10);
 /// XRUN or suspend recoveries allowed between two successful writes.
 const RECOVERY_ATTEMPTS: u32 = 10;
+/// Period of the summary of the XRUN after the first.
+const XRUN_SUMMARY_NS: u64 = 10_000_000_000;
 
 /// What the stream closed after a drain played, for the PCM/DSD bridge of the next open.
 pub(super) static PREVIOUS: Mutex<Option<Played>> = Mutex::new(None);
@@ -46,6 +48,11 @@ pub(super) struct Stream {
     retries: u32,
     /// The ring was drained into the device: the close is for a format change.
     drained: bool,
+    /// XRUN since the open, and those already in the log.
+    xruns: u64,
+    xruns_logged: u64,
+    /// When the XRUN not yet in the log are summed up, on [`now_ns`].
+    xrun_summary: Option<u64>,
 }
 impl Stream {
     pub(super) fn new(device: Device, config: &Config) -> Result<Self, Error> {
@@ -68,6 +75,9 @@ impl Stream {
             submitted: 0,
             retries: 0,
             drained: false,
+            xruns: 0,
+            xruns_logged: 0,
+            xrun_summary: None,
         })
     }
     /// Counts the frames written from zero again: the position is unknown until the device
@@ -111,7 +121,14 @@ impl Stream {
             return Ok(());
         }
         let cause = if code == -libc::EPIPE {
-            log_info!("XRUN");
+            // The first XRUN goes to the log, the next ones in a summary every 10 s.
+            self.xruns += 1;
+            if self.xruns == 1 {
+                self.xruns_logged = 1;
+                log_info!("XRUN");
+            } else if self.xrun_summary.is_none() {
+                self.xrun_summary = Some(now_ns().saturating_add(XRUN_SUMMARY_NS));
+            }
             "XRUN"
         } else {
             "SUSPEND"
@@ -242,6 +259,12 @@ impl Sink for Stream {
         Ok(())
     }
     fn turn(&mut self) -> Result<bool, Failure> {
+        if self.xrun_summary.is_some_and(|at| now_ns() >= at) {
+            self.xrun_summary = None;
+            log_info!("{} more XRUN", self.xruns - self.xruns_logged);
+            self.xruns_logged = self.xruns;
+        }
+        sys::report_suppressed(false);
         self.step().map_err(|error| {
             if error == Error::Native(-libc::ENODEV) {
                 log_info!("Device {} no longer available", self.name);
@@ -291,6 +314,10 @@ impl Sink for Stream {
 }
 impl Drop for Stream {
     fn drop(&mut self) {
+        if self.xruns > 1 {
+            log_info!("{} XRUN since the open", self.xruns);
+        }
+        sys::report_suppressed(true);
         // The PCM and the mixer close with the stream.
         *PREVIOUS.lock().unwrap_or_else(|e| e.into_inner()) = self
             .drained

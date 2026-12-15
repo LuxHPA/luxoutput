@@ -212,13 +212,15 @@ pub(crate) struct Waker {
 }
 
 impl Waker {
-    /// Takes the bytes of a completed interrupt transfer.
-    pub(crate) fn take(&self, bytes: &[u8]) {
+    /// Takes the bytes of a completed interrupt transfer; the messages that ask for nothing to
+    /// read, which the end of the stream counts.
+    pub(crate) fn take(&self, bytes: &[u8]) -> u64 {
         let mut reads = 0;
+        let mut ignored = 0;
         let unit = self.watch.volume.as_ref().map(|volume| volume.unit);
         for message in Message::parse(self.watch.version, bytes) {
             match message.reads(unit) {
-                0 => debug!("interrupt message {message:?} ignored"),
+                0 => ignored += 1,
                 wanted => reads |= wanted,
             }
         }
@@ -226,6 +228,7 @@ impl Waker {
             self.shared.reads.fetch_or(reads, Ordering::AcqRel);
             self.thread.unpark();
         }
+        ignored
     }
 }
 

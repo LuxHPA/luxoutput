@@ -164,6 +164,9 @@ pub(crate) struct Stats {
     pub underrun_frames: AtomicU64,
     /// Packets limited to the maximum packet size of the endpoint.
     pub clamped: AtomicU64,
+    /// Interrupt transfers that failed, and interrupt messages that asked for nothing to read.
+    pub interrupt_errors: AtomicU64,
+    pub interrupts_ignored: AtomicU64,
     pub feedback_min: AtomicU64,
     pub feedback_max: AtomicU64,
     pub feedback_accepted: AtomicU64,
@@ -229,6 +232,8 @@ pub struct Report {
     pub min_headroom_ms: f64,
     pub underrun_frames: u64,
     pub clamped: u64,
+    pub interrupt_errors: u64,
+    pub interrupts_ignored: u64,
     pub feedback_accepted: u64,
     pub feedback_rejected: u64,
     pub feedback_shift: Option<i32>,
@@ -504,7 +509,7 @@ impl Stream {
         }
         outcome?;
         info!(
-            "stream ended: {} frames in {:.3} s, feedback mean {:?} Hz ({:?} ppm), errors {} short {} starved {} underrun frames {}",
+            "stream ended: {} frames in {:.3} s, feedback mean {:?} Hz ({:?} ppm), errors {} short {} starved {} underrun frames {}, interrupt errors {} ignored {}",
             report.frames,
             report.elapsed.as_secs_f64(),
             report.feedback_mean_hz,
@@ -512,7 +517,9 @@ impl Stream {
             report.packet_errors,
             report.short_packets,
             report.starved,
-            report.underrun_frames
+            report.underrun_frames,
+            report.interrupt_errors,
+            report.interrupts_ignored
         );
         if report.data_overrun == Some(true) || report.data_underrun == Some(true) {
             warn!(
@@ -545,6 +552,8 @@ impl Stream {
             min_headroom_ms: stats.min_headroom_us.load(Ordering::Acquire) as f64 / 1000.0,
             underrun_frames: load(&stats.underrun_frames),
             clamped: load(&stats.clamped),
+            interrupt_errors: load(&stats.interrupt_errors),
+            interrupts_ignored: load(&stats.interrupts_ignored),
             feedback_accepted: accepted,
             feedback_rejected: load(&stats.feedback_rejected),
             feedback_shift: (shift != i64::MIN).then_some(shift as i32),
@@ -888,10 +897,21 @@ impl Engine {
                     let actual =
                         (slot.urb.header.actual_length.max(0) as usize).min(slot.buffer.len());
                     if let Some(waker) = &self.waker {
-                        waker.take(&slot.buffer[..actual]);
+                        let ignored = waker.take(&slot.buffer[..actual]);
+                        if ignored > 0 {
+                            self.stats
+                                .interrupts_ignored
+                                .fetch_add(ignored, Ordering::AcqRel);
+                        }
                     }
                 } else {
-                    debug!("interrupt transfer failed: status {status}");
+                    // A device that keeps failing the transfer counts it: the first ones go
+                    // to the log, the total to the end of the stream.
+                    self.stats.interrupt_errors.fetch_add(1, Ordering::AcqRel);
+                    if self.logged_errors < LOGGED_ERRORS {
+                        self.logged_errors += 1;
+                        debug!("interrupt transfer failed: status {status}");
+                    }
                     if status == -(rustix::io::Errno::NOENT.raw_os_error())
                         || status == -(rustix::io::Errno::CONNRESET.raw_os_error())
                     {
