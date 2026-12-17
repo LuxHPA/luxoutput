@@ -23,6 +23,7 @@
 //! player, and reports what Android granted.
 
 use std::collections::HashMap;
+use std::fmt;
 
 use serde::Serialize;
 
@@ -217,9 +218,81 @@ pub(crate) struct Output {
     pub(crate) id: String,
     pub(crate) endpoint: Endpoint,
     pub(crate) driver: Driver,
-    pub(crate) device_name: String,
+    pub(crate) device: DeviceName,
     pub(crate) availability: Availability,
     needs_permission: bool,
+}
+
+/// The device of an output as data the app names in its language: its kind,
+/// as a code, and what tells it from the other devices of the same kind.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct DeviceName {
+    /// What the device is: `builtInDac` for the built-in DAC of the phone,
+    /// `usbDac` for a USB DAC, the code of its Android type otherwise (see
+    /// [`android_kind`]), `other` for an Android type this library does not
+    /// name.
+    kind: &'static str,
+    /// The Android type of a device of kind `other`, `AudioDeviceInfo.TYPE_*`.
+    android_type: Option<i32>,
+    /// The product name as the device reports it, or the vendor and product
+    /// ids, `vvvv:pppp`, of a USB DAC that reports none.
+    product: Option<String>,
+    /// The address of the device, when another device has the same kind and
+    /// product name.
+    address: Option<String>,
+    /// The Android id of the device, when another device has the same kind
+    /// and product name and the device has no address.
+    device_id: Option<i32>,
+}
+
+impl DeviceName {
+    /// The built-in DAC of the phone.
+    fn built_in_dac() -> Self {
+        Self {
+            kind: "builtInDac",
+            android_type: None,
+            product: None,
+            address: None,
+            device_id: None,
+        }
+    }
+
+    /// A USB DAC, by the product it reports or its ids.
+    pub(crate) fn usb_dac(product: String) -> Self {
+        Self {
+            kind: "usbDac",
+            android_type: None,
+            product: Some(product),
+            address: None,
+            device_id: None,
+        }
+    }
+}
+
+/// The name in the logs and in the messages of the library.
+impl fmt::Display for DeviceName {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match (self.kind, self.android_type) {
+            ("builtInDac", _) => formatter.write_str(builtin_dac::OUTPUT_NAME)?,
+            ("usbDac", _) => formatter.write_str("USB DAC")?,
+            (_, Some(kind)) => formatter.write_str(&names::device_type(kind))?,
+            (kind, None) => formatter.write_str(
+                ANDROID_KINDS
+                    .iter()
+                    .find(|(_, code, _)| *code == kind)
+                    .map_or(kind, |(_, _, name)| *name),
+            )?,
+        }
+        if let Some(product) = &self.product {
+            write!(formatter, " · {product}")?;
+        }
+        match (&self.address, self.device_id) {
+            (Some(address), _) => write!(formatter, " ({address})"),
+            (None, Some(id)) => write!(formatter, " (id {id})"),
+            (None, None) => Ok(()),
+        }
+    }
 }
 
 /// An output as the app lists it, with the drivers that play on it.
@@ -227,7 +300,8 @@ pub(crate) struct Output {
 #[serde(rename_all = "camelCase")]
 pub struct OutputSummary {
     pub(crate) id: String,
-    pub(crate) name: String,
+    /// The device of the output, which the app names in its language.
+    pub(crate) device: DeviceName,
     /// The built-in DAC of the phone plays on the output.
     built_in_dac: bool,
     pub(crate) drivers: Vec<DriverSummary>,
@@ -236,7 +310,10 @@ pub struct OutputSummary {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct DriverSummary {
+    /// The key of the driver, which the app names in its language.
     pub(crate) id: &'static str,
+    /// The name of the driver in the diagnostic dump.
+    #[serde(skip)]
     pub(crate) name: &'static str,
     /// The `lux_backend` code of the driver.
     backend: u32,
@@ -330,7 +407,7 @@ impl Catalog {
             });
             let device_name = match usb {
                 Some(usb) if usb.product.is_some() => usb::device_name(usb),
-                _ if built_in_dac => builtin_dac::OUTPUT_NAME.to_owned(),
+                _ if built_in_dac => DeviceName::built_in_dac(),
                 _ => android_device_name(device, &devices.android, &system.model),
             };
             if let Some(usb) = usb {
@@ -341,7 +418,7 @@ impl Catalog {
                     id: format!("{}:{}", endpoint.id(), driver.key()),
                     endpoint: endpoint.clone(),
                     driver,
-                    device_name: device_name.clone(),
+                    device: device_name.clone(),
                     availability,
                     needs_permission: false,
                 });
@@ -405,18 +482,14 @@ impl Catalog {
     pub(crate) fn summaries(&self) -> Vec<OutputSummary> {
         self.endpoints()
             .into_iter()
-            .map(|endpoint| {
+            .filter_map(|endpoint| {
                 let outputs = self
                     .outputs
                     .iter()
                     .filter(|output| &output.endpoint == endpoint);
-                OutputSummary {
+                Some(OutputSummary {
                     id: endpoint.id(),
-                    name: outputs
-                        .clone()
-                        .next()
-                        .map(|output| output.device_name.clone())
-                        .unwrap_or_default(),
+                    device: outputs.clone().next()?.device.clone(),
                     built_in_dac: outputs.clone().any(|output| {
                         output.driver == Driver::BuiltInDac
                             && output.availability == Availability::Playable
@@ -436,7 +509,7 @@ impl Catalog {
                             dsd_formats: Vec::new(),
                         })
                         .collect(),
-                }
+                })
             })
             .collect()
     }
@@ -519,12 +592,12 @@ impl Catalog {
     }
 }
 
-fn usb_output(endpoint: Endpoint, device_name: String, device: &UsbDevice) -> Output {
+fn usb_output(endpoint: Endpoint, device_name: DeviceName, device: &UsbDevice) -> Output {
     Output {
         id: format!("{}:{}", endpoint.id(), Driver::Usb.key()),
         endpoint,
         driver: Driver::Usb,
-        device_name,
+        device: device_name,
         availability: usb::availability(device),
         needs_permission: !device.has_permission,
     }
@@ -819,60 +892,74 @@ fn profile_text(profile: &crate::android::platform::Profile) -> String {
     )
 }
 
-/// Name of a device in the output list: its kind, as a listener calls it, and
-/// its product name, with the address when other devices share the same kind
-/// and name. Android names the built-in devices after the phone model, which
-/// names no device.
-fn android_device_name(device: &AndroidDevice, all: &[AndroidDevice], model: &str) -> String {
-    let other;
-    let kind = match device.kind {
-        2 => "Speaker",
-        3 => "Wired headset",
-        4 => "Wired headphones",
-        5 => "Analog line out",
-        6 => "Digital line out",
-        8 => "Bluetooth (A2DP)",
-        9 => "HDMI",
-        10 => "HDMI ARC",
-        11 => "USB DAC",
-        12 => "USB accessory",
-        13 => "Dock",
-        14 => "FM transmitter",
-        19 => "Aux line out",
-        20 => "Network audio (IP)",
-        21 => "Audio bus",
-        22 => "USB headset",
-        23 => "Hearing aid",
-        24 => "Speaker for alerts",
-        25 => "Remote submix",
-        26 => "Bluetooth LE Audio",
-        27 => "Bluetooth LE Audio speaker",
-        29 => "HDMI eARC",
-        30 => "Bluetooth LE Audio broadcast",
-        31 => "Analog dock",
-        32 => "Multichannel speaker group",
-        33 => "Bluetooth LE Audio hearing aid",
-        34 => "Bluetooth LE Audio central",
-        35 => "Bluetooth LE Audio central broadcast",
-        kind => {
-            other = names::device_type(kind);
-            other.as_str()
-        }
-    };
-    let base = if device.product_name.is_empty() || device.product_name == model {
-        kind.to_owned()
-    } else {
-        format!("{kind} · {}", device.product_name)
-    };
+/// The Android types the output list names, by `AudioDeviceInfo.TYPE_*`: the
+/// code the app names each by and the name in the logs, as a listener calls
+/// the device.
+const ANDROID_KINDS: [(i32, &str, &str); 28] = [
+    (2, "speaker", "Speaker"),
+    (3, "wiredHeadset", "Wired headset"),
+    (4, "wiredHeadphones", "Wired headphones"),
+    (5, "analogLine", "Analog line out"),
+    (6, "digitalLine", "Digital line out"),
+    (8, "bluetoothA2dp", "Bluetooth (A2DP)"),
+    (9, "hdmi", "HDMI"),
+    (10, "hdmiArc", "HDMI ARC"),
+    (11, "usbDac", "USB DAC"),
+    (12, "usbAccessory", "USB accessory"),
+    (13, "dock", "Dock"),
+    (14, "fmTransmitter", "FM transmitter"),
+    (19, "auxLine", "Aux line out"),
+    (20, "networkAudio", "Network audio (IP)"),
+    (21, "audioBus", "Audio bus"),
+    (22, "usbHeadset", "USB headset"),
+    (23, "hearingAid", "Hearing aid"),
+    (24, "alertSpeaker", "Speaker for alerts"),
+    (25, "remoteSubmix", "Remote submix"),
+    (26, "bleAudio", "Bluetooth LE Audio"),
+    (27, "bleSpeaker", "Bluetooth LE Audio speaker"),
+    (29, "hdmiEarc", "HDMI eARC"),
+    (30, "bleBroadcast", "Bluetooth LE Audio broadcast"),
+    (31, "analogDock", "Analog dock"),
+    (32, "speakerGroup", "Multichannel speaker group"),
+    (33, "bleHearingAid", "Bluetooth LE Audio hearing aid"),
+    (34, "bleCentral", "Bluetooth LE Audio central"),
+    (
+        35,
+        "bleCentralBroadcast",
+        "Bluetooth LE Audio central broadcast",
+    ),
+];
+
+/// The code of an Android type in the output list; `other` for a type it
+/// does not name.
+fn android_kind(kind: i32) -> &'static str {
+    ANDROID_KINDS
+        .iter()
+        .find(|(android, _, _)| *android == kind)
+        .map_or("other", |(_, code, _)| code)
+}
+
+/// Name of a device in the output list: its kind and its product name, with
+/// the address when other devices share the same kind and name. Android names
+/// the built-in devices after the phone model, which names no device.
+fn android_device_name(device: &AndroidDevice, all: &[AndroidDevice], model: &str) -> DeviceName {
+    let kind = android_kind(device.kind);
     let ambiguous = all.iter().any(|other| {
         other.id != device.id
             && other.kind == device.kind
             && other.product_name == device.product_name
     });
-    match &device.address {
-        Some(address) if ambiguous && !address.is_empty() => format!("{base} ({address})"),
-        _ if ambiguous => format!("{base} (id {})", device.id),
-        _ => base,
+    let address = device
+        .address
+        .clone()
+        .filter(|address| ambiguous && !address.is_empty());
+    DeviceName {
+        kind,
+        android_type: (kind == "other").then_some(device.kind),
+        product: (!device.product_name.is_empty() && device.product_name != model)
+            .then(|| device.product_name.clone()),
+        device_id: (ambiguous && address.is_none()).then_some(device.id),
+        address,
     }
 }
 
@@ -1073,8 +1160,8 @@ pub(crate) struct Opened {
 
 #[cfg(test)]
 mod tests {
-    use super::{PathCertainty, usb_keys};
-    use crate::android::platform::UsbDevice;
+    use super::{PathCertainty, android_device_name, usb_keys};
+    use crate::android::platform::{AndroidDevice, UsbDevice};
     use crate::android::verify::{Certainty, Gaps};
 
     fn device(name: &str, product_id: u16, has_permission: bool) -> UsbDevice {
@@ -1144,6 +1231,51 @@ mod tests {
         assert_eq!(
             Gaps::default().certainty(Certainty::BitPerfectGuaranteed),
             Certainty::BitPerfectGuaranteed
+        );
+    }
+
+    fn android(id: i32, kind: i32, product_name: &str) -> AndroidDevice {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "type": kind,
+            "productName": product_name,
+            "address": "",
+            "sampleRates": [],
+            "channelCounts": [],
+            "channelMasks": [],
+            "channelIndexMasks": [],
+            "encodings": [],
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn device_names_reach_the_app_as_codes_and_raw_names() {
+        let all = [
+            android(1, 2, "Pixel 6"),
+            android(2, 4, "USB-C"),
+            android(3, 4, "USB-C"),
+            android(4, 36, ""),
+        ];
+        let names: Vec<serde_json::Value> = all
+            .iter()
+            .map(|device| {
+                serde_json::to_value(android_device_name(device, &all, "Pixel 6")).unwrap()
+            })
+            .collect();
+
+        assert_eq!(
+            names,
+            [
+                serde_json::json!({"kind": "speaker", "androidType": null, "product": null, "address": null, "deviceId": null}),
+                serde_json::json!({"kind": "wiredHeadphones", "androidType": null, "product": "USB-C", "address": null, "deviceId": 2}),
+                serde_json::json!({"kind": "wiredHeadphones", "androidType": null, "product": "USB-C", "address": null, "deviceId": 3}),
+                serde_json::json!({"kind": "other", "androidType": 36, "product": null, "address": null, "deviceId": null}),
+            ]
+        );
+        assert_eq!(
+            android_device_name(&all[1], &all, "Pixel 6").to_string(),
+            "Wired headphones · USB-C (id 2)"
         );
     }
 }

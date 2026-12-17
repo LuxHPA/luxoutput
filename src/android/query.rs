@@ -144,7 +144,7 @@ pub(crate) fn query(config: &Config) -> Result<DeviceQuery, Failure> {
     };
     Ok(DeviceQuery {
         id: Some(target.output.endpoint.id()),
-        name: Some(target.output.device_name.clone()),
+        name: Some(target.output.device.to_string()),
         capabilities,
         hardware_volume: hardware_volume.is_some(),
         hardware_volume_min_db: hardware_volume.as_ref().and_then(|volume| volume.min_db),

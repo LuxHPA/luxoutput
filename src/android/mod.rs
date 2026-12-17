@@ -332,7 +332,7 @@ pub(crate) fn dump() -> Result<String, Failure> {
             out,
             "output {}: {}, drivers: {}",
             output.id,
-            output.name,
+            output.device,
             if drivers.is_empty() {
                 "none".to_owned()
             } else {
@@ -469,7 +469,7 @@ pub(crate) fn live_target(output_id: &str, driver_id: &str) -> Result<LiveTarget
         return Err(format!(
             "{} does not play on {}",
             output.driver.name(),
-            output.device_name
+            output.device
         ));
     }
     let device = device.ok_or_else(|| format!("{} has no device", output.id))?;
@@ -630,7 +630,7 @@ pub(crate) fn devices() -> Result<Vec<crate::output::Device>, Failure> {
         .map(|output| crate::output::Device {
             backend: output.driver.backend(),
             id: output.endpoint.id(),
-            name: output.device_name.clone(),
+            name: output.device.to_string(),
             description: Some(output.driver.name().to_owned()),
         })
         .collect())

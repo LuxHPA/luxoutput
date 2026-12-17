@@ -29,7 +29,9 @@ use luxoutput_uac::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{Availability, Granted, Opened, PathCertainty, Section, Stream, StreamPoll};
+use super::{
+    Availability, DeviceName, Granted, Opened, PathCertainty, Section, Stream, StreamPoll,
+};
 use crate::android::lock;
 use crate::android::platform::{Platform, UsbDevice};
 use crate::android::sink::Feed;
@@ -128,12 +130,13 @@ const DEVICE_LOST: &str = "device lost: the USB device was unplugged, reset or l
 /// Bytes of the raw descriptors on each line of the diagnostic dump.
 const DUMP_BYTES_PER_LINE: usize = 32;
 
-pub(crate) fn device_name(device: &UsbDevice) -> String {
-    let product = device
-        .product
-        .clone()
-        .unwrap_or_else(|| format!("{:04x}:{:04x}", device.vendor_id, device.product_id));
-    format!("USB DAC · {product}")
+pub(crate) fn device_name(device: &UsbDevice) -> DeviceName {
+    DeviceName::usb_dac(
+        device
+            .product
+            .clone()
+            .unwrap_or_else(|| format!("{:04x}:{:04x}", device.vendor_id, device.product_id)),
+    )
 }
 
 pub(crate) fn availability(device: &UsbDevice) -> Availability {
