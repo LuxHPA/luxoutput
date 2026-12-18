@@ -1,0 +1,20 @@
+version = 1
+
+[[annotations]]
+path = [
+    ".gitignore",
+    "Directory.Build.props",
+    "*.slnx",
+    "**/*.csproj",
+    "**/*.md",
+    "Cargo.lock",
+    "**/*.bin",
+]
+SPDX-FileCopyrightText = "2026 Simone Filippini <info@simonefilippini.it>"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = ".editorconfig"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 Simone Filippini <info@simonefilippini.it>"
+SPDX-License-Identifier = "GPL-3.0-or-later"
