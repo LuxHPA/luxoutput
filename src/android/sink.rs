@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The sink of an output on a driver of Android. The owner thread opens the
 //! driver, starts it once the ring holds enough audio, polls it and hands
 //! what it played to the audio side, which takes the frames of the ring

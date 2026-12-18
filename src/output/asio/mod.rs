@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! ASIO output on Windows, behind the `asio` feature. The owner thread enters a COM
 //! apartment and loads the driver there; the driver's buffer callback empties the ring.
 //! Hardware volume goes through a WASAPI endpoint of the same DAC, named by `-V`.

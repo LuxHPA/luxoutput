@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! CoreAudio output on macOS. The stream plays 32-bit integer PCM through the HAL output
 //! unit, or DoP through an IOProc in the 32-bit container the device takes; its render
 //! callback empties the ring and the owner thread watches the stream for faults.

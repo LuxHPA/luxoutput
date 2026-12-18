@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 namespace LuxHPA.Output;
 
 /// <summary>The result of a call, as <c>LUX_OK</c> and the <c>LUX_ERR_*</c> codes</summary>

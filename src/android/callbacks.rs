@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! [`Platform`] on the callbacks the application passes to
 //! `lux_android_init`. Every callback runs on the thread that calls it and
 //! replies with text: JSON in the shapes of the structures of

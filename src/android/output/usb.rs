@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Outputs of the user-space USB Audio Class driver.
 //!
 //! The driver works on the usbfs file descriptor of the `UsbDeviceConnection`

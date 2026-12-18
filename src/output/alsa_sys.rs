@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Safe wrappers over the ALSA shim (`native/alsa_shim.c`): owned PCM and mixer
 //! handles, device listing and the library log hook. Every call is synchronous
 //! and no native pointer leaves these types.

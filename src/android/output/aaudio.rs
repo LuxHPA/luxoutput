@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! AAudio driver, called through the NDK: shared streams, and exclusive
 //! (MMAP) streams where the device offers them.
 //!

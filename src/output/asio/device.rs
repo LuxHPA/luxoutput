@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! ASIO configuration, the sample types the output accepts, and the driver query.
 use super::Error;
 use crate::{

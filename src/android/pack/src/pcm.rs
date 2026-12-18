@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Linear PCM: left-justified samples in little-endian subslots.
 
 /// Repacks little-endian samples of `in_width` bytes into subslots of

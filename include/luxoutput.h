@@ -12,6 +12,7 @@
  * time. Strings are UTF-8 and NUL-terminated. A function that fails returns a negative
  * LUX_ERR_* code and records the reason for lux_last_error on the calling thread.
  *
+ * SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #ifndef LUXOUTPUT_H

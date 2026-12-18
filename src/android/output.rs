@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Outputs and the drivers that reach them.
 //!
 //! An output is an endpoint: an Android audio device (`AudioDeviceInfo`) or

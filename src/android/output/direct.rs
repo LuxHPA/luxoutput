@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The strategies that ask Android for a direct output to the built-in DAC,
 //! without the mixer.
 //!

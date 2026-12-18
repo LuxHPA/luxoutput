@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 namespace LuxHPA.Output;
 
 /// <summary>An output open on an Android driver: the common <see cref="Output"/>, plus the hardware

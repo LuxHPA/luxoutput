@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The hardware volume of a USB DAC, which the player sets and the DAC can
 //! change on its own, with its keys.
 //!

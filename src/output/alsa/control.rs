@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The -V control, held open for the whole life of the process once the first open of the
 //! PCM names its card: the service thread follows its changes while playing and while
 //! stopped.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Rate tracking of an asynchronous sink: decoding of the feedback the DAC
 //! sends, and the packet sizes that follow it.
 //!

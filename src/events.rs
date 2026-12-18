@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What the library tells the application from its service thread: an output lost, a volume
 //! set on a control outside the player, and its log lines. The service thread, which also
 //! follows the hardware volume controls, hands them to the callback the application installs:

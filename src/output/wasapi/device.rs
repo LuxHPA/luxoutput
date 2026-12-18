@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! WASAPI configuration, the stream open with its format fallback, and the device query.
 use super::{Error, sys};
 use crate::{

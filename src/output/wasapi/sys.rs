@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Win32 and COM calls of the WASAPI output: events, the COM apartment, endpoint
 //! enumeration and volume, and the render session. The types holding COM
 //! interfaces are neither `Send` nor `Sync`.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Devices that need handling the USB Audio Class does not describe, as the
 //! Linux `snd-usb-audio` driver lists them (`quirks.c`, `implicit.c`,
 //! `endpoint.c`, `clock.c` and `mixer.c` of `sound/usb`).

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /* Lifetime tests for the callback registry of the CoreAudio shim: callbacks carrying an old
  * generation leave a reused registration untouched, active callbacks block close and new
  * reservations, saturation latches a fault for its own generation only, and reservation

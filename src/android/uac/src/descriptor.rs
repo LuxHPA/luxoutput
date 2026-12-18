@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Standard USB descriptors: device, configuration, interface association,
 //! interface and endpoint, with the class-specific descriptors that follow
 //! each interface and endpoint kept as raw bytes.

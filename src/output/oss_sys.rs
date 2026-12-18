@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! OSS ABI of sound(4) on FreeBSD: a write-only /dev/dsp descriptor, the
 //! /dev/mixer levels and sysctl reads and writes. The ioctl numbers are those
 //! of FreeBSD 15.0 sys/soundcard.h, verified on amd64.

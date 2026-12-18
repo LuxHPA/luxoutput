@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The clock of a stream: the clock source behind the terminal of an
 //! alternate setting, through clock selectors and multipliers, and its
 //! rate, as Linux finds and sets it (`clock.c`).

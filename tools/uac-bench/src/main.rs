@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Bench for the USB Audio Class driver on Linux.
 //!
 //! It opens a DAC by vendor and product id from `/dev/bus/usb`, plays raw

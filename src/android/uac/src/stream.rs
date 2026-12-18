@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The isochronous streaming engine: a queue of OUT URBs whose packet sizes
 //! follow the rate the DAC reports, refilled from a [`Source`] on a thread
 //! of its own. The same thread polls the interrupt endpoint of the

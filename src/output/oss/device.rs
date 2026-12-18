@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Opens and configures a sound(4) channel, reading back every value the driver applied, and
 //! qualifies the hardware volume of a uaudio(4) unit.
 use super::{Error, sys};

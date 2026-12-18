@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! An open WASAPI stream as its owner thread drives it: each turn writes the frames of the
 //! ring into the render buffer, silence when the ring is empty, and publishes the position
 //! read from the stream clock.

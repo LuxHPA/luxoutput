@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The built-in DAC of the phone, played through the native
 //! `android::AudioTrack` of [`super::native_track`] with output flags and a
 //! format of its own.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! WASAPI output on Windows. The owner thread enters a single-threaded COM apartment,
 //! opens the render stream there and, turn by turn, writes the frames of the ring into the
 //! render buffer, silence when the ring is empty. Shared streams wait on the audio event;

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Unsafe boundary of the CoreAudio output over the shim (`native/coreaudio_shim.c`): device
 //! queries, the IOProc stream with its render callback, and device volume. The callback
 //! borrows the stream payload; the atomics of `Context` decide when it may.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Unsafe boundary of the ASIO output: the COM apartment and its window, the
 //! C++ shim's ABI and the buffer callback.
 #![allow(unsafe_code)]

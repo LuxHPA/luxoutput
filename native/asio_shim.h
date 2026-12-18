@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /* ABI between asio_shim.cpp and the ASIO output in src/output/asio/sys.rs. */
 #ifndef PLAYER_ASIO_SHIM_H
 #define PLAYER_ASIO_SHIM_H

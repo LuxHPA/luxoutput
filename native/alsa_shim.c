@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /* C layer of the ALSA output (src/output/alsa_sys.rs): PCM open and I/O,
    mixer controls, device listing and the library error handler. Built against
    the alsa-lib headers, so every ALSA layout and constant comes from them. */

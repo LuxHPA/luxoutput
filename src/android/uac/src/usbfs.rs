@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The usbfs kernel interface: the ioctls of `drivers/usb/core/devio.c` on an
 //! open device file descriptor.
 //!

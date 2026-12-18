@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! An open USB audio device: claims its interfaces, learns what it plays,
 //! sets the clock it must confirm, starts streams and drives the hardware
 //! volume and the units of the playback path, whose changes on the device

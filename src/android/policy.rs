@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The audio policy configuration of the device, read from the files an
 //! app can read. It declares the output streams (mix ports) of the audio
 //! HAL with their flags, so it tells which direct outputs the device can

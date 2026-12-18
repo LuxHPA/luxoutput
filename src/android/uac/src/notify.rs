@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The notifications of the AudioControl interface: the status words of USB
 //! Audio 1.0 and the interrupt data messages of USB Audio 2.0 that the audio
 //! function sends on its interrupt endpoint when one of its controls

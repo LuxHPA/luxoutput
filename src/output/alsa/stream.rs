@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! One turn of the owner thread on the PCM: take what the ring holds, or silence, and write
 //! it (or map it with mmap); then publish the position from the PCM delay.
 use super::{

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The USB Audio Class model of a device: the AudioControl entities and the
 //! alternate settings of the AudioStreaming interfaces, for USB Audio 1.0
 //! and 2.0.

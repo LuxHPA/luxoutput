@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! ALSA output on Linux. The owner thread holds the PCM and moves the ring to it at each turn;
 //! the -V control of the card stays open for the process and the service thread follows it.
 pub(crate) mod control;

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 [package]
 name = "luxoutput-uac-bench"
 description = "Linux bench for the USB Audio Class driver: plays raw PCM and DSD files on a USB DAC and reports what reached it"

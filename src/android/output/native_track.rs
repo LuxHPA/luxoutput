@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The native `android::AudioTrack` of `libaudioclient`, created with the
 //! output flags and the format of the built-in DAC, which no public API
 //! passes, and driven by the core: it writes the audio, starts, stops and

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 [package]
 name = "luxoutput-pack"
 description = "Sample packing for USB audio streams: PCM at 16, 24 and 32 bits, DoP and native DSD"

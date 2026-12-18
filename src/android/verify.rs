@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Evidence that playback reaches the DAC without resampling, with the
 //! degree of certainty each output path can prove. A label claims only what
 //! the evidence shows.

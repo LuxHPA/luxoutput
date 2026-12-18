@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What a driver of an output plays, and the opens of `lux_open`: every
 //! open asks for one exact representation, which the driver takes or
 //! refuses. The audio goes through the ring of the output, which the player

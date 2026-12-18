@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Opens and configures the PCM through the shim, sets the card's mixer controls, lists the
 //! PCMs and controls and reads what a PCM takes.
 use super::{Error, control::CONTROL, sys};

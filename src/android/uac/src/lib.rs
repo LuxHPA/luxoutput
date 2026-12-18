@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! A user-space USB Audio Class 1.0 and 2.0 driver for bit-perfect
 //! playback, over the usbfs interface of the Linux kernel.
 //!

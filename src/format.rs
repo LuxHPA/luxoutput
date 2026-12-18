@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! What the library opens and reports: the sample representations of the ring, the
 //! capabilities a device query finds, the gains and levels of hardware volume, and the
 //! silence of each representation.

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The drivers of Android: the catalog of outputs and the
 //! drivers that reach them, behind the `lux_*` functions of the C interface.
 //! The application implements the Android APIs that exist only in Java in

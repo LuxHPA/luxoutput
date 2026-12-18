@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The playback path of a streaming terminal: the hardware volume on it,
 //! the other volumes and mutes of its Feature Units, which playback brings
 //! to 0 dB and unmutes as the Linux player does, and the other units, which

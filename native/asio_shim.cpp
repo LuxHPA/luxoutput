@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 // ASIO host of the output (src/output/asio/sys.rs): loads one IASIO driver through COM, opens its
 // first two output channels and calls the Rust render function from the
 // driver's buffer callbacks.

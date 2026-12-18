@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The `AudioTrack` of a stream. The application creates it in its
 //! `open_track` callback; the library plays, writes and reads it through
 //! JNI, writing from direct buffers over the ring and the silence of the

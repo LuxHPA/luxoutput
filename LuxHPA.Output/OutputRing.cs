@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 namespace LuxHPA.Output;
 
 /// <summary>The single-producer side of the ring of an open output: frame n of the stream lives at

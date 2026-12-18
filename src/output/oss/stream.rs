@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! One playback turn on `/dev/dsp`: take the ring, or silence when it is empty, write it and
 //! publish the position.
 use super::{

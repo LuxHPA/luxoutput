@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Routing facts of the device for the dump: what an app can read about how
 //! Android routes audio, so that a dump shows the direct outputs of a device
 //! and the switches of its vendor. Only the facts found are written; a probe

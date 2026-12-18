@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Class-specific control requests of USB Audio 1.0 and 2.0: clocks and
 //! sampling frequency, the controls of the units, of the AudioStreaming
 //! interfaces and of their endpoints, status of an entity.

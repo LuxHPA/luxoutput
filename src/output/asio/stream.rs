@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! An open ASIO driver: the state of its buffer callback, which empties the ring into the
 //! driver buffers and turns the ASIO time info into positions, and the sink its owner
 //! thread drives.

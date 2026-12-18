@@ -1,0 +1,4 @@
+root = true
+
+[*.cs]
+file_header_template = SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>\nSPDX-License-Identifier: GPL-3.0-or-later

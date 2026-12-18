@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! An open output: the ring the application fills and the audio thread empties, the position
 //! and counters the application reads, and the owner thread that holds the device, serves the
 //! requests of the application and, for the outputs that write the device themselves, moves

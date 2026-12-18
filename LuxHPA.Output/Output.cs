@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 namespace LuxHPA.Output;
 
 /// <summary>An open output: its ring, its position and the requests its owner thread serves.

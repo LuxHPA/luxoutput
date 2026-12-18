@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The native outputs: one module per API (ALSA, CoreAudio, OSS, WASAPI, ASIO), the hardware
 //! volume rules they share, and the listing, query and open that dispatch to the backend of a
 //! configuration, Android's drivers included.

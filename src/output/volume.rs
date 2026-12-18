@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The hardware volume rules the outputs share: the decibel controls of CoreAudio with the
 //! levels they take for a gain, and the rules that choose an operating system endpoint and
 //! qualify its volume control.

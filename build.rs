@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Build script: compiles the C and C++ shims over ALSA, CoreAudio and ASIO, and links them
 //! with the system ALSA and, for ASIO, the SDK located through `ASIO_SDK_ROOT`.
 use std::{env, path::PathBuf, process::Command};

@@ -1,3 +1,6 @@
+# SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+# SPDX-License-Identifier: GPL-3.0-or-later
+
 [package]
 name = "luxoutput-uac"
 description = "User-space USB Audio Class 1 and 2 driver over usbfs, for bit-perfect playback"

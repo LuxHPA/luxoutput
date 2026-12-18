@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! The C interface of `include/luxoutput.h`: the structures, the exported functions and the
 //! translation of their arguments, results and events.
 #![allow(unsafe_code, non_camel_case_types)]

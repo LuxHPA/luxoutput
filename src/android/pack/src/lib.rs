@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! Sample packing for the wire of a USB audio stream.
 //!
 //! A USB Audio Class stream carries frames of samples in the layout that the

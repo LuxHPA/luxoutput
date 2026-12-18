@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! `AudioTrack` driver. `AudioTrack` is a Java API, so the application
 //! creates the track on behalf of the library, which feeds it through JNI
 //! from a writer thread. On USB devices it can request the bit-perfect mixer

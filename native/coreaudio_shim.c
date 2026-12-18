@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 /* C layer of the CoreAudio output (src/output/coreaudio_sys.rs): device
    queries, an output stream whose render callback calls into Rust, and device
    volume. Built against the Apple headers, so every CoreAudio layout comes

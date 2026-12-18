@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! OSS output through sound(4) on FreeBSD. The owner thread of the output holds the
 //! `/dev/dsp` descriptor and moves the ring to it.
 //!

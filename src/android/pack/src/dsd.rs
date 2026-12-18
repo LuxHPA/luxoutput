@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
+// SPDX-License-Identifier: GPL-3.0-or-later
+
 //! DSD: DoP 1.1 and native DSD words.
 
 /// DSD idle pattern: an alternating bit sequence with no DC.
