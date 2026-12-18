@@ -1,11 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Build script: compiles the C and C++ shims over ALSA, CoreAudio and ASIO, and links them
-//! with the system ALSA and, for ASIO, the SDK located through `ASIO_SDK_ROOT`.
-use std::{env, path::PathBuf, process::Command};
+//! Build script: records the git commit of the library in `LUXOUTPUT_COMMIT`, compiles the C
+//! and C++ shims over ALSA, CoreAudio and ASIO, and links them with the system ALSA and, for
+//! ASIO, the SDK located through `ASIO_SDK_ROOT`.
+use std::{
+    env,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn main() {
+    emit_commit();
     if env::var_os("CARGO_FEATURE_ASIO").is_some()
         && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows")
     {
@@ -17,6 +23,87 @@ fn main() {
     if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         build_alsa();
     }
+}
+
+/// Length of the commit hash in the build description.
+const COMMIT_LENGTH: usize = 7;
+
+/// Sets `LUXOUTPUT_COMMIT` for the crate: the short hash of the commit of this repository,
+/// with `-dirty` when its tracked files differ from it. A tree without its own git repository,
+/// such as the sources of a release build, takes the commit from the `LUXOUTPUT_COMMIT` the
+/// build passes in, and otherwise is `unknown`.
+fn emit_commit() {
+    println!("cargo:rerun-if-env-changed=LUXOUTPUT_COMMIT");
+    // The library's own inputs: a change to them can make the tree dirty.
+    for path in [
+        "src",
+        "native",
+        "include",
+        "Cargo.toml",
+        "Cargo.lock",
+        "build.rs",
+    ] {
+        println!("cargo:rerun-if-changed={path}");
+    }
+    let commit = git_commit().unwrap_or_else(|| match env::var("LUXOUTPUT_COMMIT") {
+        Ok(passed) if !passed.trim().is_empty() => {
+            passed.trim().chars().take(COMMIT_LENGTH).collect()
+        }
+        _ => "unknown".to_owned(),
+    });
+    println!("cargo:rustc-env=LUXOUTPUT_COMMIT={commit}");
+}
+
+/// The commit of the repository rooted at this crate, from git, with the git files that change
+/// with it as rerun triggers; none when git or the repository is missing.
+fn git_commit() -> Option<String> {
+    let root = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR")?)
+        .canonicalize()
+        .ok()?;
+    // git also finds the repository of a parent folder: the commit is the one of the repository
+    // rooted here.
+    let top = PathBuf::from(git(&root, &["rev-parse", "--show-toplevel"])?);
+    if top.canonicalize().ok()? != root {
+        return None;
+    }
+    let mut watched = vec![git(&root, &["rev-parse", "--git-path", "HEAD"])?];
+    if let Some(reference) = git(&root, &["symbolic-ref", "-q", "HEAD"]) {
+        watched.push(git(&root, &["rev-parse", "--git-path", &reference])?);
+    }
+    watched.push(git(&root, &["rev-parse", "--git-path", "packed-refs"])?);
+    // Cargo watches the paths that exist; a missing one would count as changed on every build.
+    for path in watched {
+        let path = root.join(path);
+        if path.exists() {
+            println!("cargo:rerun-if-changed={}", path.display());
+        }
+    }
+    let hash = git(&root, &["rev-parse", "HEAD"])?;
+    let dirty = !git(&root, &["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    let short: String = hash.chars().take(COMMIT_LENGTH).collect();
+    Some(if dirty {
+        format!("{short}-dirty")
+    } else {
+        short
+    })
+}
+
+/// The trimmed output of a git command run in `dir`; none when git fails or is missing.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(args)
+        // The status reads the index and leaves the file on disk as it is.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|text| text.trim().to_owned())
 }
 
 fn build_asio() {

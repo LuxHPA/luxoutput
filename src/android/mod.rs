@@ -346,7 +346,7 @@ pub(crate) fn dump() -> Result<String, Failure> {
     Ok(out)
 }
 
-/// The version and the build of the library.
+/// The git commit and the build of the library.
 pub(crate) fn version() -> String {
     build_info::describe()
 }

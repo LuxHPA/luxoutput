@@ -3,10 +3,7 @@
 
 //! Identity of the compiled library.
 
-/// Version of the library, from the crate manifest.
-const VERSION: &str = env!("CARGO_PKG_VERSION");
-
-/// Describes the build: version, target architecture and OS, build profile.
+/// Describes the build: git commit of the library, target architecture and OS, build profile.
 pub fn describe() -> String {
     let profile = if cfg!(debug_assertions) {
         "debug"
@@ -14,7 +11,8 @@ pub fn describe() -> String {
         "release"
     };
     format!(
-        "luxoutput {VERSION} ({}-{}, {profile})",
+        "luxoutput {} ({}-{}, {profile})",
+        env!("LUXOUTPUT_COMMIT"),
         std::env::consts::ARCH,
         std::env::consts::OS
     )

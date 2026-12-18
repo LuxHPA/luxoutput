@@ -164,7 +164,7 @@ public static unsafe class AndroidNative
         return Reply(context => Native.LuxAndroidDump(&OnText, (void*)context));
     }
 
-    /// <summary>The version and the build of the library</summary>
+    /// <summary>The git commit and the build of the library</summary>
     /// <returns>The text</returns>
     /// <exception cref="OutputException">The library failed the call, for the reason it gives</exception>
     public static string Version()
