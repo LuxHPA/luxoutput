@@ -1,24 +1,23 @@
 // SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Devices that need handling the USB Audio Class does not describe, as the
-//! Linux `snd-usb-audio` driver lists them (`quirks.c`, `implicit.c`,
-//! `endpoint.c`, `clock.c` and `mixer.c` of `sound/usb`).
+//! Devices that need handling the USB Audio Class does not describe, many
+//! of them as the Linux `snd-usb-audio` driver lists them (`quirks.c`,
+//! `implicit.c`, `endpoint.c`, `clock.c` and `mixer.c` of `sound/usb`).
 //!
-//! The flags table follows `quirk_flags_table` of Linux entry by entry, in
-//! its order: the first entry that matches the device decides, so a product
-//! entry before the entry of its vendor replaces the flags of the vendor.
-//! The flags of Linux that concern capture, the mixer interface of ALSA or
-//! the power management of the kernel stay in the table, as Linux has them,
-//! and have no effect here. These playback flags have no effect either:
+//! [`RULES`] lists them by USB vendor id, then product id. A rule covers
+//! every product of a vendor, every product but some, a range of products or
+//! a single one, and can ask for the manufacturer string too. A device takes
+//! the needs of every rule that covers it.
 //!
-//! - `PLAYBACK_FIRST`: with implicit feedback the stream submits its OUT
-//!   URBs before the capture ones, at the rate in use until the capture
-//!   packets tell it, for every device;
-//! - `FORCE_IFACE_RESET`: every stream selects its alternate setting
-//!   again;
-//! - `ALIGN_TRANSFER` and `PLAYBACK_URB_FIXUP`, which fix up the URBs of
-//!   ALSA periods.
+//! The needs that name a `QUIRK_FLAG_*` derive from `quirk_flags_table` of
+//! Linux. There the first entry that matches the device decides, so a product
+//! entry before the entry of its vendor replaces the flags of the vendor;
+//! here that product is left out of the vendor rule and has a rule of its
+//! own.
+//!
+//! Each need is one behaviour the driver changes, and the methods of
+//! [`Quirks`] read them.
 
 use std::time::Duration;
 
@@ -27,508 +26,740 @@ use luxoutput_pack::DsdWord;
 use crate::audio::{StreamingAlt, Uac1Rates, UacVersion};
 use crate::control::Subrange;
 
-const NONE: u64 = 0;
-const GET_SAMPLE_RATE: u64 = 1 << 0;
-const SHARE_MEDIA_DEVICE: u64 = 1 << 1;
-const ALIGN_TRANSFER: u64 = 1 << 2;
-const TX_LENGTH: u64 = 1 << 3;
-const PLAYBACK_FIRST: u64 = 1 << 4;
-const SKIP_CLOCK_SELECTOR: u64 = 1 << 5;
-const IGNORE_CLOCK_SOURCE: u64 = 1 << 6;
-const ITF_USB_DSD_DAC: u64 = 1 << 7;
-const CTL_MSG_DELAY: u64 = 1 << 8;
-const CTL_MSG_DELAY_1M: u64 = 1 << 9;
-const CTL_MSG_DELAY_5M: u64 = 1 << 10;
-const IFACE_DELAY: u64 = 1 << 11;
-const VALIDATE_RATES: u64 = 1 << 12;
-const DISABLE_AUTOSUSPEND: u64 = 1 << 13;
-const IGNORE_CTL_ERROR: u64 = 1 << 14;
-const DSD_RAW: u64 = 1 << 15;
-const SET_IFACE_FIRST: u64 = 1 << 16;
-const GENERIC_IMPLICIT_FB: u64 = 1 << 17;
-const SKIP_IMPLICIT_FB: u64 = 1 << 18;
-const IFACE_SKIP_CLOSE: u64 = 1 << 19;
-const FORCE_IFACE_RESET: u64 = 1 << 20;
-const FIXED_RATE: u64 = 1 << 21;
-const MIC_RES_16: u64 = 1 << 22;
-const MIC_RES_384: u64 = 1 << 23;
-const MIXER_PLAYBACK_MIN_MUTE: u64 = 1 << 24;
-const MIXER_CAPTURE_MIN_MUTE: u64 = 1 << 25;
-const SKIP_IFACE_SETUP: u64 = 1 << 26;
-const MIXER_PLAYBACK_LINEAR_VOL: u64 = 1 << 27;
-const MIXER_CAPTURE_LINEAR_VOL: u64 = 1 << 28;
-const IFB_SILENCE_ON_EMPTY: u64 = 1 << 29;
-const MIXER_GET_CUR_OK: u64 = 1 << 30;
-const PLAYBACK_URB_FIXUP: u64 = 1 << 31;
-const ALWAYS_SET_RATE: u64 = 1 << 32;
-const SWAP_RATES: u64 = 1 << 33;
+type Needs = u128;
 
-/// `quirk_flags_table` of Linux: vendor, product (none for every product of
-/// the vendor), the manufacturer string the entry asks for, matched whole,
-/// and flags.
-const FLAGS: &[(u16, Option<u16>, Option<&str>, u64)] = &[
-    (
-        0x05ac,
-        Some(0x110b),
-        Some("JKY Technology"),
-        FORCE_IFACE_RESET | IFACE_DELAY,
-    ),
-    (0x001f, Some(0x0b21), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x001f, Some(0x0b23), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x0020, Some(0x0b21), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x0124, Some(0x0c21), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x0124, Some(0x0c36), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x03f0, Some(0x0c56), None, FIXED_RATE),
-    (0x03f0, Some(0x654a), None, GET_SAMPLE_RATE | MIC_RES_16),
-    (0x041e, Some(0x3000), None, IGNORE_CTL_ERROR),
-    (0x041e, Some(0x324d), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x041e, Some(0x4080), None, GET_SAMPLE_RATE),
-    (
-        0x045e,
-        Some(0x083c),
-        None,
-        GET_SAMPLE_RATE | CTL_MSG_DELAY | DISABLE_AUTOSUSPEND,
-    ),
-    (0x045e, Some(0x070f), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x046d, Some(0x0802), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x0807), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x0808), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x0809), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x0819), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x081b), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x081d), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x0825), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x0826), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (
+// Opening and enumeration.
+
+/// An audio interface that is not a DAC: not offered as an output.
+const NOT_A_DAC: Needs = 1 << 0;
+/// The audio of a dock: not offered as an output while the dock is attached.
+const DOCK_AUDIO: Needs = 1 << 1;
+/// Fails to start when its manufacturer string cannot be read.
+const NEEDS_MANUFACTURER: Needs = 1 << 2;
+/// Opened once more when its probe fails.
+const REOPEN_AFTER_FAILED_PROBE: Needs = 1 << 3;
+/// Runs in its second configuration only: the M-Audio Fast Track Pro plays
+/// 24-bit audio there, with big-endian samples on some alternate settings.
+const SECOND_CONFIGURATION: Needs = 1 << 4;
+/// Its streaming interfaces are left as found when it is opened
+/// (`QUIRK_FLAG_SKIP_IFACE_SETUP`).
+const ALTS_UNTOUCHED_AT_OPEN: Needs = 1 << 5;
+/// The rates of each alternate setting are checked against its Valid
+/// Alternate Settings control (`QUIRK_FLAG_VALIDATE_RATES`).
+const CHECK_VALID_ALTS: Needs = 1 << 6;
+
+// Alternate settings.
+
+/// The alternate settings of interface 2 do not play.
+const NO_INTERFACE_2: Needs = 1 << 7;
+/// Alternate settings 7 and 8 of USB Audio 2.0 do not play.
+const NO_ALTS_7_8: Needs = 1 << 8;
+/// USB Audio 2.0 alternate settings of 16 bits in 3 bytes do not play.
+const NO_16_BIT_ON_SUBSLOT_3: Needs = 1 << 9;
+/// USB Audio 2.0 alternate settings of 16 bits do not play.
+const NO_16_BIT: Needs = 1 << 10;
+/// USB Audio 1.0 alternate settings of 3 bytes carry 24 bits.
+const SUBSLOT_3_IS_24_BIT: Needs = 1 << 11;
+/// The USB Audio 1.0 endpoints have a sampling frequency control they do
+/// not declare.
+const RATE_CONTROL: Needs = 1 << 12;
+/// An interface goes to alternate setting 0 before another is selected.
+const IDLE_BEFORE_ALT: Needs = 1 << 13;
+/// The alternate setting is selected before the rate is set
+/// (`QUIRK_FLAG_SET_IFACE_FIRST`).
+const ALT_BEFORE_RATE: Needs = 1 << 14;
+/// The alternate setting is selected right after the rate, when the rate
+/// changes family, before the clock is checked.
+const ALT_RIGHT_AFTER_RATE: Needs = 1 << 15;
+/// The interfaces stay on their alternate setting when a stream ends
+/// (`QUIRK_FLAG_IFACE_SKIP_CLOSE`).
+const KEEP_ALT_AFTER_STREAM: Needs = 1 << 16;
+/// The interfaces go idle when a stream ends, whatever the setting says.
+const RELEASE_BANDWIDTH: Needs = 1 << 17;
+/// The interfaces go idle when a stream ends only by [`RELEASE_BANDWIDTH`]
+/// or the product name, whatever the setting says.
+const RELEASE_BY_DEVICE: Needs = 1 << 18;
+
+// Control requests.
+
+/// 20 ms after every class-specific control request (`QUIRK_FLAG_CTL_MSG_DELAY`).
+const CONTROL_PAUSE_20MS: Needs = 1 << 19;
+/// 6 ms after every class-specific control request
+/// (`QUIRK_FLAG_CTL_MSG_DELAY_5M`).
+const CONTROL_PAUSE_6MS: Needs = 1 << 20;
+/// 2 ms after every class-specific control request
+/// (`QUIRK_FLAG_CTL_MSG_DELAY_1M`).
+const CONTROL_PAUSE_2MS: Needs = 1 << 21;
+/// 50 ms after every alternate setting selected (`QUIRK_FLAG_IFACE_DELAY`).
+const ALT_PAUSE_50MS: Needs = 1 << 22;
+
+// Clock and rates.
+
+/// The rate is set and not read back (`QUIRK_FLAG_GET_SAMPLE_RATE`).
+const NO_RATE_READBACK: Needs = 1 << 23;
+/// A clock selector found on a valid input is not set again
+/// (`QUIRK_FLAG_SKIP_CLOCK_SELECTOR`).
+const KEEP_CLOCK_SELECTOR: Needs = 1 << 24;
+/// With no valid clock source the rate is not set
+/// (`QUIRK_FLAG_IGNORE_CLOCK_SOURCE`).
+const RATE_WITHOUT_VALID_CLOCK: Needs = 1 << 25;
+/// The rate of an alternate setting with a single rate is not set
+/// (`QUIRK_FLAG_FIXED_RATE`).
+const SINGLE_RATE_UNSET: Needs = 1 << 26;
+/// The rate is written even when the clock already runs at it
+/// (`QUIRK_FLAG_ALWAYS_SET_RATE`).
+const REWRITE_RATE: Needs = 1 << 27;
+/// A rate of the 44.1 kHz family is set as its partner of the 48 kHz family,
+/// and the other way round (`QUIRK_FLAG_SWAP_RATES`).
+const SWAPPED_RATE_FAMILIES: Needs = 1 << 28;
+/// Without a clock selector, every terminal runs on the first clock source.
+const FIRST_CLOCK_SOURCE: Needs = 1 << 29;
+/// A clock selector is set to input 1.
+const CLOCK_INPUT_1: Needs = 1 << 30;
+/// A clock that reports itself invalid takes seconds to settle: older MOTU
+/// interfaces.
+const CLOCK_SLOW_TO_SETTLE: Needs = 1 << 31;
+/// A clock that answers no RANGE request runs at 48 kHz: Line6 Helix and
+/// Pod Go, Rode Rodecaster Pro.
+const CLOCK_48K_ONLY: Needs = 1 << 32;
+/// A clock that answers no RANGE request runs at the rates up to 384 kHz:
+/// ddHiFi TC44C.
+const CLOCK_UP_TO_384K: Needs = 1 << 33;
+/// Playback alternate settings play 48 kHz only.
+const PLAYS_48K_ONLY: Needs = 1 << 34;
+/// Playback alternate settings play 44.1 kHz only.
+const PLAYS_44K_ONLY: Needs = 1 << 35;
+/// Playback alternate settings play 44.1 to 96 kHz.
+const PLAYS_UP_TO_96K: Needs = 1 << 36;
+/// Playback alternate settings play the rates they report up to 192 kHz.
+const PLAYS_UP_TO_192K: Needs = 1 << 37;
+/// A USB Audio 1.0 alternate setting 5 of 392 bytes that lists 48 kHz
+/// plays 96 kHz: C-Media CM6501 and CM6206, Ozone Z90.
+const UAC1_ALT_5_IS_96K: Needs = 1 << 38;
+/// USB Audio 1.0 playback plays 48 kHz only: Jabra Evolve 65.
+const UAC1_PLAYS_48K_ONLY: Needs = 1 << 39;
+/// Each alternate setting plays one family of rates, by its number: Presonus
+/// Studio 1824, 1810c and 1824c, by their manuals.
+const RATES_BY_ALT: Needs = 1 << 40;
+/// The rates an alternate setting plays follow its maximum rate, the
+/// Focusrite extension of the format descriptor, and its Valid Alternate
+/// Settings control.
+const RATES_BY_MAX_RATE: Needs = 1 << 41;
+
+// Bus speed.
+
+/// Runs at full speed, whatever it is taken to run at.
+const ALWAYS_FULL_SPEED: Needs = 1 << 42;
+/// Runs at full speed when the kernel does not report it.
+const FULL_SPEED: Needs = 1 << 43;
+/// Runs at high speed when the kernel does not report it.
+const HIGH_SPEED: Needs = 1 << 44;
+/// Runs at high speed on USB 2.0 when the kernel does not report it.
+const HIGH_SPEED_ON_USB_2: Needs = 1 << 45;
+/// Runs at high speed when it has a single rate.
+const HIGH_SPEED_ON_ONE_RATE: Needs = 1 << 46;
+
+// Streaming and feedback.
+
+/// Silence before the audio when the configuration asks for none.
+const WARM_UP: Needs = 1 << 47;
+/// Every OUT packet starts with its length (`QUIRK_FLAG_TX_LENGTH`).
+const LENGTH_PREFIX: Needs = 1 << 48;
+/// The `MaxPacketsOnly` attribute is not taken as set.
+const IGNORE_MAX_PACKETS_ONLY: Needs = 1 << 49;
+/// The `MaxPacketsOnly` attribute is taken as set.
+const FORCE_MAX_PACKETS_ONLY: Needs = 1 << 50;
+/// No implicit feedback: the nominal rate (`QUIRK_FLAG_SKIP_IMPLICIT_FB`).
+const NO_IMPLICIT_FEEDBACK: Needs = 1 << 51;
+/// The rate comes from the capture endpoint next to the playback one
+/// (`QUIRK_FLAG_GENERIC_IMPLICIT_FB`).
+const FEEDBACK_FROM_NEXT_CAPTURE: Needs = 1 << 52;
+/// On USB Audio 1.0 the rate comes from the capture packets.
+const UAC1_FEEDBACK_FROM_CAPTURE: Needs = 1 << 53;
+/// A capture URB with no data still sends an OUT URB, at the nominal rate
+/// (`QUIRK_FLAG_IFB_SILENCE_ON_EMPTY`).
+const SILENCE_ON_EMPTY_CAPTURE: Needs = 1 << 54;
+/// 4-byte feedback values jump by one frame per interval at times: Tenor
+/// 8802 chips.
+const FEEDBACK_WRAPS: Needs = 1 << 55;
+/// Feedback values stick one frame above the nominal rate.
+const FEEDBACK_STICKS: Needs = 1 << 56;
+/// Feedback values are Q16.16 as they come.
+const FEEDBACK_UNSHIFTED: Needs = 1 << 57;
+/// The first feedback values are wrong: Playback Designs devices.
+const SKIP_EARLY_FEEDBACK: Needs = 1 << 58;
+/// The latency settles only when the first capture URBs are dropped: the
+/// M-Audio Fast Track C400 and C600.
+const SKIP_EARLY_CAPTURE: Needs = 1 << 59;
+
+// DSD.
+
+/// Raw data alternate settings carry native DSD in 32-bit big-endian words
+/// (`QUIRK_FLAG_DSD_RAW`).
+const DSD_ON_RAW_DATA: Needs = 1 << 60;
+/// An ITF-USB DSD DAC: the last alternate setting carries native DSD, and a
+/// vendor request switches between PCM and native DSD
+/// (`QUIRK_FLAG_ITF_USB_DSD_DAC`).
+const DSD_BY_VENDOR_REQUEST: Needs = 1 << 61;
+/// Alternate settings 2 and 3 carry native DSD, earliest bit last: Playback
+/// Designs devices, whose alternate setting 1 is DoP.
+const DSD_ON_ALTS_2_3_REVERSED: Needs = 1 << 62;
+/// Alternate setting 2 carries native DSD.
+const DSD_ON_ALT_2: Needs = 1 << 63;
+/// Alternate setting 3 carries native DSD.
+const DSD_ON_ALT_3: Needs = 1 << 64;
+/// Alternate setting 2 carries native DSD in words that depend on the
+/// firmware release: Amanero Combo384.
+const DSD_BY_FIRMWARE: Needs = 1 << 65;
+/// Native DSD up to DSD128: a Hegel DAC.
+const DSD_UP_TO_128: Needs = 1 << 66;
+/// Native DSD up to DSD64: a Hegel DAC.
+const DSD_UP_TO_64: Needs = 1 << 67;
+/// DoP on 24-bit samples only.
+const DOP_24_BIT: Needs = 1 << 68;
+
+// Volume.
+
+/// The Feature Units have no volume control the device takes.
+const NO_VOLUME_CONTROLS: Needs = 1 << 69;
+/// The volume cannot be read back.
+const VOLUME_WRITE_ONLY: Needs = 1 << 70;
+/// The lowest value of the volume control mutes
+/// (`QUIRK_FLAG_MIXER_PLAYBACK_MIN_MUTE`).
+const MIN_VOLUME_MUTES: Needs = 1 << 71;
+/// The volume control is linear in amplitude
+/// (`QUIRK_FLAG_MIXER_PLAYBACK_LINEAR_VOL`).
+const LINEAR_VOLUME: Needs = 1 << 72;
+/// Unit 7 maps its raw values to dB by segments: the AudioQuest DragonFly.
+const SEGMENTED_VOLUME: Needs = 1 << 73;
+
+/// The products a rule covers.
+#[derive(Clone, Copy)]
+enum Products {
+    Every,
+    Except(&'static [u16]),
+    /// From the first to the second, both included.
+    Span(u16, u16),
+}
+
+/// What a rule asks of the manufacturer string.
+#[derive(Clone, Copy)]
+enum Maker {
+    Any,
+    Is(&'static str),
+    IsNot(&'static str),
+    Lacks(&'static str),
+}
+
+struct Rule {
+    vendor: u16,
+    products: Products,
+    maker: Maker,
+    needs: Needs,
+}
+
+impl Rule {
+    fn covers(&self, vendor: u16, product: u16, manufacturer: Option<&str>) -> bool {
+        let product = match self.products {
+            Products::Every => true,
+            Products::Except(products) => !products.contains(&product),
+            Products::Span(first, last) => (first..=last).contains(&product),
+        };
+        let maker = match self.maker {
+            Maker::Any => true,
+            Maker::Is(name) => manufacturer.unwrap_or_default() == name,
+            Maker::IsNot(name) => manufacturer.unwrap_or_default() != name,
+            Maker::Lacks(name) => !manufacturer.is_some_and(|text| text.contains(name)),
+        };
+        self.vendor == vendor && product && maker
+    }
+}
+
+const fn rule(vendor: u16, products: Products, maker: Maker, needs: Needs) -> Rule {
+    Rule {
+        vendor,
+        products,
+        maker,
+        needs,
+    }
+}
+
+const fn every(vendor: u16, needs: Needs) -> Rule {
+    rule(vendor, Products::Every, Maker::Any, needs)
+}
+
+const fn except(vendor: u16, products: &'static [u16], needs: Needs) -> Rule {
+    rule(vendor, Products::Except(products), Maker::Any, needs)
+}
+
+/// Every product but `products`, of every manufacturer but `maker`.
+const fn except_maker(
+    vendor: u16,
+    products: &'static [u16],
+    maker: &'static str,
+    needs: Needs,
+) -> Rule {
+    rule(
+        vendor,
+        Products::Except(products),
+        Maker::IsNot(maker),
+        needs,
+    )
+}
+
+const fn span(vendor: u16, first: u16, last: u16, needs: Needs) -> Rule {
+    rule(vendor, Products::Span(first, last), Maker::Any, needs)
+}
+
+const fn one(vendor: u16, product: u16, needs: Needs) -> Rule {
+    rule(vendor, Products::Span(product, product), Maker::Any, needs)
+}
+
+const fn one_made_by(vendor: u16, product: u16, maker: &'static str, needs: Needs) -> Rule {
+    rule(
+        vendor,
+        Products::Span(product, product),
+        Maker::Is(maker),
+        needs,
+    )
+}
+
+/// The product, unless its manufacturer string contains `maker`.
+const fn one_not_made_by(vendor: u16, product: u16, maker: &'static str, needs: Needs) -> Rule {
+    rule(
+        vendor,
+        Products::Span(product, product),
+        Maker::Lacks(maker),
+        needs,
+    )
+}
+
+/// The rules, by vendor, then the rules of every product, then by product.
+const RULES: &[Rule] = &[
+    one(0x001f, 0x0b21, ALT_PAUSE_50MS),
+    one(0x001f, 0x0b23, ALT_PAUSE_50MS),
+    one(0x0020, 0x0b21, ALT_PAUSE_50MS),
+    one(0x0124, 0x0c21, ALT_PAUSE_50MS),
+    one(0x0124, 0x0c36, ALT_PAUSE_50MS),
+    one(0x03f0, 0x0c56, SINGLE_RATE_UNSET),
+    one(0x03f0, 0x654a, NO_RATE_READBACK),
+    every(0x041e, FIRST_CLOCK_SOURCE),
+    one(0x041e, 0x30d7, NO_INTERFACE_2),
+    one(0x041e, 0x312b, RATE_CONTROL),
+    one(0x041e, 0x3130, RATE_CONTROL),
+    one(0x041e, 0x324d, MIN_VOLUME_MUTES),
+    one(0x041e, 0x3256, CLOCK_INPUT_1 | HIGH_SPEED),
+    one(0x041e, 0x4080, NO_RATE_READBACK),
+    except(0x045e, &[0x070f, 0x083c], NO_RATE_READBACK),
+    one(0x045e, 0x070f, MIN_VOLUME_MUTES),
+    one(0x045e, 0x083c, NO_RATE_READBACK | CONTROL_PAUSE_20MS),
+    except(
         0x046d,
-        Some(0x084c),
-        None,
-        GET_SAMPLE_RATE | CTL_MSG_DELAY_1M,
+        &[
+            0x0802, 0x0807, 0x0808, 0x0809, 0x0819, 0x081b, 0x081d, 0x0825, 0x0826, 0x084c, 0x08ca,
+            0x08e5, 0x094c, 0x0991, 0x09a2, 0x09a4, 0x0a8f, 0x0aba, 0x0af7,
+        ],
+        CONTROL_PAUSE_2MS,
     ),
-    (0x046d, Some(0x08ca), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (0x046d, Some(0x08e5), None, GET_SAMPLE_RATE),
-    (0x046d, Some(0x094c), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (
+    one(0x046d, 0x0802, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0807, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0808, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0809, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0819, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x081b, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x081d, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0825, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0826, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x084c, NO_RATE_READBACK | CONTROL_PAUSE_2MS),
+    one(0x046d, 0x08ca, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x08e5, NO_RATE_READBACK),
+    one(0x046d, 0x094c, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0991, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x09a2, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x09a4, CONTROL_PAUSE_2MS),
+    one(0x046d, 0x0a8f, CONTROL_PAUSE_2MS | MIN_VOLUME_MUTES),
+    one(0x046d, 0x0aba, MIN_VOLUME_MUTES),
+    one(
         0x046d,
-        Some(0x0991),
-        None,
-        CTL_MSG_DELAY_1M | IGNORE_CTL_ERROR | MIC_RES_384,
+        0x0af7,
+        CONTROL_PAUSE_2MS | ALTS_UNTOUCHED_AT_OPEN | ALT_PAUSE_50MS,
     ),
-    (0x046d, Some(0x09a2), None, CTL_MSG_DELAY_1M | MIC_RES_384),
-    (
-        0x046d,
-        Some(0x09a4),
-        None,
-        CTL_MSG_DELAY_1M | IGNORE_CTL_ERROR,
-    ),
-    (
-        0x046d,
-        Some(0x0a8f),
-        None,
-        CTL_MSG_DELAY_1M | MIXER_PLAYBACK_MIN_MUTE,
-    ),
-    (
-        0x046d,
-        Some(0x0aba),
-        None,
-        MIXER_GET_CUR_OK | MIXER_PLAYBACK_MIN_MUTE,
-    ),
-    (
-        0x046d,
-        Some(0x0af7),
-        None,
-        CTL_MSG_DELAY_1M | SKIP_IFACE_SETUP | IFACE_DELAY,
-    ),
-    (0x0499, Some(0x1506), None, GENERIC_IMPLICIT_FB),
-    (0x0499, Some(0x1509), None, GENERIC_IMPLICIT_FB),
-    (0x0499, Some(0x1516), None, GENERIC_IMPLICIT_FB),
-    (0x0499, Some(0x1764), None, ALWAYS_SET_RATE),
-    (0x0499, Some(0x1773), None, ALWAYS_SET_RATE),
-    (0x0499, Some(0x3108), None, GET_SAMPLE_RATE),
-    (0x04d8, Some(0xfeea), None, GET_SAMPLE_RATE),
-    (
+    one(0x046d, 0xc52b, NOT_A_DAC),
+    one(0x046d, 0xc52f, NOT_A_DAC),
+    every(0x047f, NO_RATE_READBACK | CONTROL_PAUSE_20MS),
+    every(0x0480, NOT_A_DAC),
+    one(0x0493, 0x4170, FEEDBACK_STICKS),
+    every(0x0495, WARM_UP | RELEASE_BANDWIDTH),
+    every(0x0499, UAC1_FEEDBACK_FROM_CAPTURE),
+    one(0x0499, 0x1506, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x0499, 0x1509, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x0499, 0x150a, HIGH_SPEED),
+    one(0x0499, 0x1516, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x0499, 0x1764, REWRITE_RATE),
+    one(0x0499, 0x1773, REWRITE_RATE),
+    one(0x0499, 0x3108, NO_RATE_READBACK),
+    one(0x04d8, 0xfeea, NO_RATE_READBACK),
+    one(
         0x04e8,
-        Some(0xa051),
-        None,
-        SKIP_CLOCK_SELECTOR | CTL_MSG_DELAY_5M,
+        0xa051,
+        KEEP_CLOCK_SELECTOR | CONTROL_PAUSE_6MS | FULL_SPEED | RELEASE_BANDWIDTH,
     ),
-    (0x0525, Some(0xa4ad), None, IFACE_SKIP_CLOSE),
-    (0x054c, Some(0x0b8c), None, SET_IFACE_FIRST),
-    (0x0556, Some(0x0014), None, GET_SAMPLE_RATE),
-    (0x0572, Some(0x1b08), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x0572, Some(0x1b09), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x05a3, Some(0x9420), None, GET_SAMPLE_RATE),
-    (0x05a7, Some(0x1020), None, GET_SAMPLE_RATE),
-    (0x05e1, Some(0x0408), None, ALIGN_TRANSFER),
-    (
-        0x05e1,
-        Some(0x0480),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x05fc,
-        Some(0x0231),
-        None,
-        MIXER_PLAYBACK_LINEAR_VOL | MIXER_CAPTURE_LINEAR_VOL | GET_SAMPLE_RATE,
-    ),
-    (0x0624, Some(0x3d3f), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (
+    one(0x04e8, 0xa061, RELEASE_BANDWIDTH),
+    one(0x0525, 0xa4ad, KEEP_ALT_AFTER_STREAM),
+    one(0x054c, 0x0b8c, ALT_BEFORE_RATE),
+    one(0x0556, 0x0014, NO_RATE_READBACK),
+    one(0x0572, 0x1b08, MIN_VOLUME_MUTES),
+    one(0x0572, 0x1b09, MIN_VOLUME_MUTES),
+    one(0x0582, 0x0130, HIGH_SPEED),
+    one(0x0582, 0x01d6, HIGH_SPEED),
+    one(0x0582, 0x01d8, HIGH_SPEED),
+    one(0x0582, 0x0221, HIGH_SPEED),
+    one(0x05a3, 0x9420, NO_RATE_READBACK),
+    one(0x05a7, 0x1020, NO_RATE_READBACK),
+    one(0x05ac, 0x110a, FULL_SPEED),
+    one_made_by(0x05ac, 0x110b, "JKY Technology", ALT_PAUSE_50MS),
+    except(0x05c6, &[0x9605, 0x960b], NOT_A_DAC),
+    except(0x05e1, &[0x202a], NOT_A_DAC),
+    one(0x05fc, 0x0231, LINEAR_VOLUME | NO_RATE_READBACK),
+    one(0x0624, 0x3d3f, ALT_PAUSE_50MS),
+    // TEAC.
+    every(0x0644, ALT_RIGHT_AFTER_RATE),
+    except(
         0x0644,
-        Some(0x8043),
-        None,
-        ITF_USB_DSD_DAC | CTL_MSG_DELAY | IFACE_DELAY,
+        &[
+            0x8043, 0x8044, 0x8047, 0x804a, 0x805f, 0x806b, 0x806c, 0x807d,
+        ],
+        CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (
+    one(0x0644, 0x8038, FEEDBACK_WRAPS), // Tenor 8802
+    one(
         0x0644,
-        Some(0x8044),
-        None,
-        ITF_USB_DSD_DAC | CTL_MSG_DELAY | IFACE_DELAY | FORCE_IFACE_RESET,
+        0x8043,
+        DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (
+    one(
         0x0644,
-        Some(0x8047),
-        None,
-        CTL_MSG_DELAY | IFACE_DELAY | FORCE_IFACE_RESET,
+        0x8044,
+        DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (
+    one(0x0644, 0x8047, CONTROL_PAUSE_20MS | ALT_PAUSE_50MS),
+    one(
         0x0644,
-        Some(0x804a),
-        None,
-        ITF_USB_DSD_DAC | CTL_MSG_DELAY | IFACE_DELAY,
+        0x804a,
+        DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (0x0644, Some(0x805f), None, FORCE_IFACE_RESET),
-    (
+    one(
         0x0644,
-        Some(0x806b),
-        None,
-        ITF_USB_DSD_DAC | CTL_MSG_DELAY | IFACE_DELAY | FORCE_IFACE_RESET,
+        0x806b,
+        DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (
+    one(
         0x0644,
-        Some(0x807d),
-        None,
-        ITF_USB_DSD_DAC | CTL_MSG_DELAY | IFACE_DELAY | FORCE_IFACE_RESET,
+        0x806c,
+        DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (
+    one(
         0x0644,
-        Some(0x806c),
-        None,
-        ITF_USB_DSD_DAC | CTL_MSG_DELAY | IFACE_DELAY | FORCE_IFACE_RESET,
+        0x807d,
+        DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS | ALT_PAUSE_50MS,
     ),
-    (0x0661, Some(0x0883), None, DSD_RAW),
-    (
-        0x0666,
-        Some(0x0880),
-        None,
-        FORCE_IFACE_RESET | IFACE_DELAY | CTL_MSG_DELAY_5M,
-    ),
-    (0x06f8, Some(0xb000), None, IGNORE_CTL_ERROR),
-    (0x06f8, Some(0xd002), None, IGNORE_CTL_ERROR),
-    (0x0711, Some(0x5800), None, GET_SAMPLE_RATE),
-    (0x074d, Some(0x3553), None, GET_SAMPLE_RATE),
-    (0x0763, Some(0x2030), None, GENERIC_IMPLICIT_FB),
-    (0x0763, Some(0x2031), None, GENERIC_IMPLICIT_FB),
-    (0x0763, Some(0x2080), None, GENERIC_IMPLICIT_FB),
-    (0x0763, Some(0x2081), None, GENERIC_IMPLICIT_FB),
-    (
+    one(0x0661, 0x0883, DSD_ON_RAW_DATA),
+    one(0x0666, 0x0880, ALT_PAUSE_50MS | CONTROL_PAUSE_6MS),
+    one(0x0711, 0x5800, NO_RATE_READBACK),
+    one(0x074d, 0x3553, NO_RATE_READBACK),
+    one(0x0763, 0x2012, SECOND_CONFIGURATION), // M-Audio Fast Track Pro
+    // M-Audio Fast Track C400.
+    one(
         0x0763,
-        Some(0x2084),
-        None,
-        GET_SAMPLE_RATE | DISABLE_AUTOSUSPEND,
+        0x2030,
+        FEEDBACK_FROM_NEXT_CAPTURE | SKIP_EARLY_CAPTURE,
     ),
-    (0x07fd, Some(0x000b), None, CTL_MSG_DELAY_1M),
-    (0x08bb, Some(0x2702), None, IGNORE_CTL_ERROR),
-    (0x0951, Some(0x16ad), None, CTL_MSG_DELAY_1M),
-    (0x0a73, Some(0x003a), None, ALWAYS_SET_RATE),
-    (0x0b05, Some(0x1826), None, DISABLE_AUTOSUSPEND),
-    (0x0b05, Some(0x1827), None, DISABLE_AUTOSUSPEND),
-    (0x0b05, Some(0x18a6), None, MIXER_CAPTURE_MIN_MUTE),
-    (0x0b0e, Some(0x0349), None, CTL_MSG_DELAY_1M),
-    (
-        0x0bda,
-        Some(0x498a),
-        None,
-        MIXER_PLAYBACK_MIN_MUTE | MIXER_CAPTURE_MIN_MUTE,
+    // M-Audio Fast Track C600.
+    one(
+        0x0763,
+        0x2031,
+        FEEDBACK_FROM_NEXT_CAPTURE | PLAYS_UP_TO_96K | SKIP_EARLY_CAPTURE,
     ),
-    (0x0bda, Some(0x8808), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x0c45, Some(0x6340), None, GET_SAMPLE_RATE),
-    (0x0c45, Some(0x636b), None, GET_SAMPLE_RATE),
-    (0x0d8c, Some(0x000c), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x0d8c, Some(0x0012), None, MIXER_PLAYBACK_MIN_MUTE),
-    (
-        0x0d8c,
-        Some(0x0014),
-        None,
-        CTL_MSG_DELAY_1M | MIXER_PLAYBACK_MIN_MUTE,
+    one(0x0763, 0x2080, FEEDBACK_FROM_NEXT_CAPTURE), // M-Audio FastTrack Ultra
+    one(0x0763, 0x2081, FEEDBACK_FROM_NEXT_CAPTURE), // M-Audio FastTrack Ultra
+    one(0x0763, 0x2084, NO_RATE_READBACK),
+    except(0x07fd, &[0x000b], CHECK_VALID_ALTS),
+    // MOTU MicroBook IIc, on its audio class interface.
+    one(
+        0x07fd,
+        0x0004,
+        IGNORE_MAX_PACKETS_ONLY | NO_IMPLICIT_FEEDBACK | CLOCK_SLOW_TO_SETTLE,
     ),
-    (0x0d8c, Some(0x0102), None, GET_SAMPLE_RATE),
-    (0x0db0, Some(0xa073), None, SKIP_IFACE_SETUP),
-    (
-        0x0e0b,
-        Some(0xfa01),
-        None,
-        GET_SAMPLE_RATE | MIXER_PLAYBACK_MIN_MUTE,
+    one(0x07fd, 0x0005, CLOCK_SLOW_TO_SETTLE),
+    one(
+        0x07fd,
+        0x000b,
+        CONTROL_PAUSE_2MS | UAC1_FEEDBACK_FROM_CAPTURE,
     ),
-    (0x0ecb, Some(0x205c), None, FIXED_RATE),
-    (0x0ecb, Some(0x2125), None, FIXED_RATE),
-    (0x0ecb, Some(0x2069), None, FIXED_RATE),
-    (
-        0x0fd9,
-        Some(0x0008),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
+    every(0x08bb, DOCK_AUDIO),
+    one(0x08e4, 0x0165, RELEASE_BANDWIDTH),
+    every(0x093a, NOT_A_DAC),
+    one(0x0944, 0x0210, HIGH_SPEED),
+    one(0x0951, 0x16ad, CONTROL_PAUSE_2MS),
+    one(0x0a12, 0x1004, RATE_CONTROL),
+    one(0x0a12, 0x1243, PLAYS_48K_ONLY),
+    one(0x0a12, 0x1244, RATE_CONTROL | IGNORE_MAX_PACKETS_ONLY),
+    span(0x0a12, 0x4003, 0x4007, RATE_CONTROL),
+    one(0x0a12, 0x4908, RATE_CONTROL),
+    every(0x0a5c, NOT_A_DAC),
+    one(0x0a73, 0x003a, REWRITE_RATE),
+    one(0x0b0e, 0x030b, UAC1_PLAYS_48K_ONLY),
+    one(0x0b0e, 0x030c, UAC1_PLAYS_48K_ONLY),
+    one(0x0b0e, 0x0349, CONTROL_PAUSE_2MS),
+    one(0x0bb4, 0x03e0, HIGH_SPEED),
+    every(0x0bc2, NOT_A_DAC),
+    one(0x0bda, 0x492f, RELEASE_BANDWIDTH),
+    one(0x0bda, 0x498a, MIN_VOLUME_MUTES),
+    one(0x0bda, 0x4b95, RELEASE_BANDWIDTH),
+    one(0x0bda, 0x4ba6, RELEASE_BANDWIDTH),
+    one(0x0bda, 0x4c07, RELEASE_BANDWIDTH),
+    one(0x0bda, 0x8808, ALT_PAUSE_50MS),
+    one(0x0c45, 0x6340, NO_RATE_READBACK),
+    one(0x0c45, 0x636b, NO_RATE_READBACK),
+    one(0x0ccd, 0x00b1, UAC1_ALT_5_IS_96K),
+    span(0x0cd4, 0x101e, 0xffff, RATE_CONTROL),
+    one(0x0d8c, 0x000c, MIN_VOLUME_MUTES),
+    one(0x0d8c, 0x0012, MIN_VOLUME_MUTES),
+    one(0x0d8c, 0x0014, CONTROL_PAUSE_2MS | MIN_VOLUME_MUTES),
+    one(0x0d8c, 0x0062, DSD_UP_TO_128),
+    one(0x0d8c, 0x0078, UAC1_ALT_5_IS_96K),
+    one(0x0d8c, 0x0102, NO_RATE_READBACK | UAC1_ALT_5_IS_96K),
+    one(0x0d8c, 0x0103, PLAYS_44K_ONLY), // C-Media CM102-A+/102S+
+    one(0x0d8c, 0x0158, HIGH_SPEED),
+    one(0x0d8c, 0x0201, UAC1_ALT_5_IS_96K),
+    one(0x0d8c, 0x0316, DSD_UP_TO_64 | DSD_ON_ALT_3), // Hegel HD12 DSD
+    one(0x0db0, 0xa073, ALTS_UNTOUCHED_AT_OPEN),
+    one(0x0e0b, 0xfa01, NO_RATE_READBACK | MIN_VOLUME_MUTES),
+    every(0x0e41, UAC1_FEEDBACK_FROM_CAPTURE),
+    one(0x0e41, 0x4241, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4242, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4244, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4246, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4247, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4248, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4249, CLOCK_48K_ONLY),
+    one(0x0e41, 0x424a, CLOCK_48K_ONLY),
+    one(0x0e41, 0x424b, CLOCK_48K_ONLY),
+    one(0x0e41, 0x4253, CLOCK_48K_ONLY),
+    one(0x0ecb, 0x205c, SINGLE_RATE_UNSET),
+    one(0x0ecb, 0x2069, SINGLE_RATE_UNSET),
+    one(0x0ecb, 0x2125, SINGLE_RATE_UNSET),
+    one(0x0fd9, 0x0070, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x0fd9, 0x00a6, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x1038, 0x1294, MIN_VOLUME_MUTES),
+    every(0x1058, NOT_A_DAC),
+    one(0x10cb, 0x0103, DSD_ON_ALT_3), // The Bit Opus #3
+    one(0x1101, 0x0003, NO_RATE_READBACK),
+    one(0x1224, 0x2a25, NO_RATE_READBACK | FORCE_MAX_PACKETS_ONLY),
+    every(0x1235, RATES_BY_MAX_RATE),
+    except_maker(
+        0x1235,
+        &[0x8006, 0x800a, 0x800c, 0x8016, 0x801c],
+        "MV-SILICON",
+        KEEP_CLOCK_SELECTOR | ALTS_UNTOUCHED_AT_OPEN,
     ),
-    (0x0fd9, Some(0x0070), None, GENERIC_IMPLICIT_FB),
-    (0x0fd9, Some(0x00a6), None, GENERIC_IMPLICIT_FB),
-    (0x1038, Some(0x1294), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x1101, Some(0x0003), None, GET_SAMPLE_RATE),
-    (0x1237, Some(0x17b8), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (
-        0x12d1,
-        Some(0x3a07),
-        None,
-        MIXER_PLAYBACK_MIN_MUTE | MIXER_CAPTURE_MIN_MUTE | FORCE_IFACE_RESET | IFACE_DELAY,
+    one(0x1237, 0x17b8, ALT_PAUSE_50MS),
+    one(0x12d1, 0x3a07, MIN_VOLUME_MUTES | ALT_PAUSE_50MS),
+    one(0x1395, 0x740a, NO_RATE_READBACK),
+    one(0x1397, 0x0004, NO_IMPLICIT_FEEDBACK), // Behringer FCA1616
+    one(0x1397, 0x0507, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x1397, 0x0508, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x1397, 0x0509, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x1397, 0x050c, SILENCE_ON_EMPTY_CAPTURE),
+    one(0x1397, 0x0510, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x139f, 0x5504, DSD_ON_ALT_2), // Nagra DAC
+    every(0x1511, DSD_ON_RAW_DATA),
+    except(0x152a, &[0x85dd, 0x880a], DSD_ON_RAW_DATA),
+    one(0x152a, 0x85dd, DSD_ON_RAW_DATA | ALTS_UNTOUCHED_AT_OPEN),
+    one(0x152a, 0x86ef, RELEASE_BANDWIDTH),
+    one(0x152a, 0x880c, RELEASE_BANDWIDTH),
+    every(0x152d, NOT_A_DAC),
+    one(0x1532, 0x055e, MIN_VOLUME_MUTES),
+    one(0x154e, 0x1002, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x154e, 0x1003, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x154e, 0x3005, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x154e, 0x3006, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x154e, 0x300b, DSD_ON_RAW_DATA),
+    one(0x154e, 0x500e, RATE_WITHOUT_VALID_CLOCK),
+    every(0x1686, RATE_CONTROL),
+    one(0x1686, 0x00dd, LENGTH_PREFIX | CONTROL_PAUSE_2MS),
+    one(0x1686, 0x05e5, SUBSLOT_3_IS_24_BIT),
+    one(0x1686, 0xf02c, NO_16_BIT),
+    one(0x16d0, 0x06b2, DSD_ON_ALT_3),    // NuPrime DAC-10
+    one(0x16d0, 0x06b4, DSD_ON_ALT_3),    // NuPrime Audio HD-AVP/AVA
+    one(0x16d0, 0x071a, DSD_BY_FIRMWARE), // Amanero Combo384
+    one(0x16d0, 0x0733, DSD_ON_ALT_3),    // Furutech ADL Stratos
+    one(0x16d0, 0x09d8, DSD_ON_ALT_3),    // NuPrime IDA-8
+    one(0x16d0, 0x09db, DSD_ON_ALT_3),    // NuPrime Audio DAC-9
+    one(0x16d0, 0x09dd, NO_VOLUME_CONTROLS | DSD_ON_ALT_3), // Encore mDSD
+    one(0x16d0, 0x0a23, DSD_ON_ALT_2),
+    one(0x16d0, 0x0ab1, DSD_ON_RAW_DATA | DSD_ON_ALT_3), // PureAudio APA DAC
+    one(0x16d0, 0xeca1, DSD_ON_RAW_DATA | DSD_ON_ALT_3), // PureAudio Lotus DAC5, DAC5 SE, DAC5 Pro
+    one(0x174c, 0x55aa, NOT_A_DAC),
+    one(0x17ef, 0x3083, NO_RATE_READBACK),
+    one(0x1852, 0x5034, FEEDBACK_WRAPS), // Tenor 8802
+    one(0x1852, 0x5062, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x1852, 0x5065, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x1852, 0x50d2, NO_VOLUME_CONTROLS),
+    every(0x18d1, DSD_ON_RAW_DATA),
+    one(0x18d1, 0x5025, HIGH_SPEED_ON_USB_2),
+    one(0x18d1, 0x5034, HIGH_SPEED_ON_USB_2),
+    one(0x1901, 0x0191, NO_RATE_READBACK),
+    one(0x1935, 0x1036, HIGH_SPEED),
+    one(0x194f, 0x0107, RATES_BY_ALT),
+    one(0x194f, 0x010c, RATES_BY_ALT),
+    one(0x194f, 0x010d, RATES_BY_ALT),
+    one(0x194f, 0x0301, NO_RATE_READBACK),
+    every(0x1963, NO_16_BIT_ON_SUBSLOT_3 | RELEASE_BY_DEVICE),
+    one(0x1963, 0x00d5, RELEASE_BANDWIDTH),
+    one(0x1997, 0x9267, NOT_A_DAC),
+    span(0x19b5, 0x0025, 0xffff, RATE_CONTROL),
+    one(0x19f7, 0x0003, MIN_VOLUME_MUTES),
+    one(0x19f7, 0x0011, CLOCK_48K_ONLY),
+    one(0x19f7, 0x0035, NO_RATE_READBACK),
+    one(0x1a86, 0x7523, NOT_A_DAC),
+    one(0x1bcf, 0x2281, NO_RATE_READBACK),
+    one(0x1bcf, 0x2283, NO_RATE_READBACK),
+    one(0x1db5, 0x0003, DSD_ON_ALT_3), // Bryston BDA3
+    every(0x1de7, NO_RATE_READBACK),
+    one(0x1fc9, 0x81dc, HIGH_SPEED),
+    one(0x1fc9, 0x8260, HIGH_SPEED),
+    one(0x1ff7, 0x0f81, NO_RATE_READBACK),
+    one(0x20a0, 0x4143, DSD_ON_ALT_3), // WaveIO USB Audio 2.0
+    except(0x20b1, &[0x2009], DSD_ON_RAW_DATA),
+    one(0x20b1, 0x2009, NO_IMPLICIT_FEEDBACK | DSD_ON_RAW_DATA),
+    one(0x20b1, 0x3008, NEEDS_MANUFACTURER),
+    one(0x20b1, 0x301f, RELEASE_BANDWIDTH),
+    one_not_made_by(0x20b1, 0x302e, "Shanling", PLAYS_UP_TO_192K),
+    one(0x20b1, 0x3089, DSD_ON_ALT_2), // Mola-Mola DAC
+    every(0x21b4, ALWAYS_FULL_SPEED),
+    one(0x21b4, 0x0081, NO_RATE_READBACK | SEGMENTED_VOLUME), // AudioQuest DragonFly
+    one(0x21b4, 0x0230, DSD_ON_RAW_DATA),
+    one(0x21b4, 0x0232, DSD_ON_RAW_DATA),
+    every(0x21ed, DSD_ON_RAW_DATA),
+    every(0x22d9, DSD_ON_RAW_DATA),
+    one(0x22e1, 0xca01, DSD_ON_ALT_3), // HDTA Serenade DSD
+    one(0x22e1, 0xe202, HIGH_SPEED_ON_ONE_RATE),
+    one(0x22e1, 0xe203, RELEASE_BANDWIDTH),
+    one(0x22e1, 0xf009, RELEASE_BANDWIDTH),
+    one(0x22e8, 0xca10, DSD_ON_RAW_DATA),
+    every(0x2367, UAC1_FEEDBACK_FROM_CAPTURE),
+    // Playback Designs.
+    every(
+        0x23ba,
+        CONTROL_PAUSE_20MS | ALT_PAUSE_50MS | DSD_ON_RAW_DATA | SKIP_EARLY_FEEDBACK,
     ),
-    (0x1224, Some(0x2a25), None, GET_SAMPLE_RATE | MIC_RES_16),
-    (0x1395, Some(0x740a), None, GET_SAMPLE_RATE),
-    (
-        0x1397,
-        Some(0x0507),
-        None,
-        PLAYBACK_FIRST | GENERIC_IMPLICIT_FB,
+    span(0x23ba, 0x0000, 0x010f, DSD_ON_ALTS_2_3_REVERSED),
+    one(0x2466, 0x0003, REOPEN_AFTER_FAILED_PROBE),
+    one(0x2466, 0x8003, PLAYS_48K_ONLY),
+    one(0x249c, 0x9326, DSD_ON_ALT_3), // M2Tech Young MkIII
+    one(0x2522, 0x0007, ALT_BEFORE_RATE | DSD_ON_ALT_2), // LH Labs Geek Out 1V5
+    one(0x2522, 0x0009, DSD_ON_ALT_2), // LH Labs Geek Pulse X Infinity 2V0
+    one(0x2522, 0x0012, DSD_ON_ALT_2), // LH Labs VI DAC Infinity
+    one(0x25aa, 0x600b, ALT_PAUSE_50MS),
+    every(0x25ce, DSD_ON_RAW_DATA),
+    one(0x2616, 0x0106, DSD_ON_ALT_3), // PS Audio NuWave DAC
+    every(0x2622, DSD_ON_RAW_DATA),
+    one(0x2622, 0x0041, DSD_ON_ALT_3), // Audiolab M-DAC+
+    one(0x2622, 0x0061, DSD_ON_ALT_3), // LEAK Stereo 230
+    one(0x262a, 0x0001, DSD_ON_RAW_DATA),
+    one(0x262a, 0x1560, VOLUME_WRITE_ONLY),
+    one(0x262a, 0x187a, RELEASE_BANDWIDTH),
+    one(0x262a, 0x1a0b, DSD_ON_RAW_DATA),
+    // ddHiFi TC44C.
+    one(
+        0x262a,
+        0x9302,
+        DSD_ON_RAW_DATA | RELEASE_BANDWIDTH | CLOCK_UP_TO_384K,
     ),
-    (
-        0x1397,
-        Some(0x0508),
-        None,
-        PLAYBACK_FIRST | GENERIC_IMPLICIT_FB,
-    ),
-    (
-        0x1397,
-        Some(0x0509),
-        None,
-        PLAYBACK_FIRST | GENERIC_IMPLICIT_FB,
-    ),
-    (0x1397, Some(0x050c), None, IFB_SILENCE_ON_EMPTY),
-    (
-        0x1397,
-        Some(0x0510),
-        None,
-        PLAYBACK_FIRST | GENERIC_IMPLICIT_FB,
-    ),
-    (0x13e5, Some(0x0001), None, IGNORE_CTL_ERROR),
-    (
-        0x152a,
-        Some(0x85dd),
-        None,
-        DSD_RAW | DISABLE_AUTOSUSPEND | SKIP_IFACE_SETUP,
-    ),
-    (0x152a, Some(0x880a), None, NONE),
-    (0x1532, Some(0x055e), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x154e, Some(0x1002), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x154e, Some(0x1003), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x154e, Some(0x3005), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x154e, Some(0x3006), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x154e, Some(0x300b), None, DSD_RAW),
-    (0x154e, Some(0x500e), None, IGNORE_CLOCK_SOURCE),
-    (0x1686, Some(0x00dd), None, TX_LENGTH | CTL_MSG_DELAY_1M),
-    (0x16d0, Some(0x0ab1), None, DSD_RAW),
-    (0x16d0, Some(0xeca1), None, DSD_RAW),
-    (0x17aa, Some(0x1046), None, DISABLE_AUTOSUSPEND),
-    (0x17aa, Some(0x104d), None, DISABLE_AUTOSUSPEND),
-    (0x17ef, Some(0x3083), None, GET_SAMPLE_RATE),
-    (0x1852, Some(0x5062), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x1852, Some(0x5065), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x1901, Some(0x0191), None, GET_SAMPLE_RATE),
-    (0x194f, Some(0x0301), None, GET_SAMPLE_RATE),
-    (0x19f7, Some(0x0003), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x19f7, Some(0x0035), None, GET_SAMPLE_RATE),
-    (0x1bcf, Some(0x2281), None, GET_SAMPLE_RATE | MIC_RES_16),
-    (0x1bcf, Some(0x2283), None, GET_SAMPLE_RATE | MIC_RES_16),
-    (0x1e0b, Some(0xd01e), None, PLAYBACK_URB_FIXUP),
-    (0x1ff7, Some(0x0f81), None, GET_SAMPLE_RATE),
-    (
-        0x2040,
-        Some(0x7200),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7201),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7210),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7211),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7213),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7217),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x721b),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x721e),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x721f),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7240),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7260),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7270),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7280),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (
-        0x2040,
-        Some(0x7281),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (0x20b1, Some(0x2009), None, SKIP_IMPLICIT_FB | DSD_RAW),
-    (
-        0x2040,
-        Some(0x8200),
-        None,
-        SHARE_MEDIA_DEVICE | ALIGN_TRANSFER,
-    ),
-    (0x21b4, Some(0x0081), None, GET_SAMPLE_RATE),
-    (0x21b4, Some(0x0230), None, DSD_RAW),
-    (0x21b4, Some(0x0232), None, DSD_RAW),
-    (0x22e8, Some(0xca10), None, DSD_RAW),
-    (0x2522, Some(0x0007), None, SET_IFACE_FIRST),
-    (0x25aa, Some(0x600b), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x262a, Some(0x0001), None, DSD_RAW),
-    (0x262a, Some(0x9302), None, DSD_RAW),
-    (0x262a, Some(0x1a0b), None, DSD_RAW),
-    (0x2772, Some(0x0502), None, NONE),
-    (0x2912, Some(0x30c8), None, GET_SAMPLE_RATE),
-    (
-        0x2a70,
-        Some(0x1881),
-        None,
-        MIXER_PLAYBACK_MIN_MUTE | MIXER_CAPTURE_MIN_MUTE,
-    ),
-    (0x2b53, Some(0x0023), None, GENERIC_IMPLICIT_FB),
-    (0x2b53, Some(0x0024), None, GENERIC_IMPLICIT_FB),
-    (0x2b53, Some(0x0031), None, GENERIC_IMPLICIT_FB),
-    (
-        0x2b73,
-        Some(0x0047),
-        None,
-        PLAYBACK_FIRST | GENERIC_IMPLICIT_FB,
-    ),
-    (0x2bdf, Some(0x0280), None, CTL_MSG_DELAY_1M),
-    (0x2d95, Some(0x8011), None, CTL_MSG_DELAY_1M),
-    (0x2d95, Some(0x8021), None, CTL_MSG_DELAY_1M),
-    (0x2d99, Some(0x0026), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x2fc6, Some(0xf06b), None, CTL_MSG_DELAY),
-    (0x2fc6, Some(0xf0b5), None, CTL_MSG_DELAY_1M),
-    (0x2fc6, Some(0xf0b7), None, CTL_MSG_DELAY_1M),
-    (0x30be, Some(0x0101), None, IGNORE_CTL_ERROR),
-    (0x3255, Some(0x0000), None, ITF_USB_DSD_DAC | CTL_MSG_DELAY),
-    (0x32bb, Some(0x0004), None, DSD_RAW),
-    (0x3302, Some(0x17c2), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x3302, Some(0x39c3), None, DSD_RAW),
-    (0x339b, Some(0x3a07), None, MIXER_PLAYBACK_MIN_MUTE),
-    (0x3443, Some(0x930d), None, GET_SAMPLE_RATE | MIC_RES_16),
-    (0x35d8, Some(0x011d), None, DSD_RAW),
-    (0x36f9, Some(0xc009), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x3703, Some(0x2000), None, SWAP_RATES),
-    (0x3c20, Some(0x3d21), None, FORCE_IFACE_RESET | IFACE_DELAY),
-    (0x413c, Some(0xa506), None, GET_SAMPLE_RATE),
-    (0x534d, Some(0x0021), None, ALIGN_TRANSFER),
-    (0x534d, Some(0x2109), None, ALIGN_TRANSFER),
-    (0x84ef, Some(0x002a), None, GENERIC_IMPLICIT_FB),
-    (
-        0x84ef,
-        Some(0x0082),
-        None,
-        MIXER_PLAYBACK_LINEAR_VOL | MIXER_CAPTURE_LINEAR_VOL,
-    ),
-    (0x1235, None, Some("MV-SILICON"), NONE),
-    (0x045e, None, None, GET_SAMPLE_RATE),
-    (0x046d, None, None, CTL_MSG_DELAY_1M),
-    (0x047f, None, None, GET_SAMPLE_RATE | CTL_MSG_DELAY),
-    (0x0644, None, None, CTL_MSG_DELAY | IFACE_DELAY),
-    (0x07fd, None, None, VALIDATE_RATES),
-    (0x1235, Some(0x8006), None, NONE),
-    (0x1235, Some(0x800a), None, NONE),
-    (0x1235, Some(0x800c), None, NONE),
-    (0x1235, Some(0x8016), None, NONE),
-    (0x1235, Some(0x801c), None, NONE),
-    (0x1235, None, None, SKIP_CLOCK_SELECTOR | SKIP_IFACE_SETUP),
-    (0x1511, None, None, DSD_RAW),
-    (0x152a, None, None, DSD_RAW),
-    (0x18d1, None, None, DSD_RAW),
-    (0x1de7, None, None, GET_SAMPLE_RATE),
-    (0x20b1, None, None, DSD_RAW),
-    (0x21ed, None, None, DSD_RAW),
-    (0x22d9, None, None, DSD_RAW),
-    (0x23ba, None, None, CTL_MSG_DELAY | IFACE_DELAY | DSD_RAW),
-    (0x25ce, None, None, DSD_RAW),
-    (0x2622, None, None, DSD_RAW),
-    (0x2708, None, None, IGNORE_CTL_ERROR),
-    (0x2772, None, None, DSD_RAW),
-    (0x278b, None, None, DSD_RAW),
-    (0x292b, None, None, DSD_RAW),
-    (0x2972, None, None, DSD_RAW),
-    (0x2ab6, None, None, DSD_RAW),
-    (0x2afd, None, None, DSD_RAW),
-    (0x2d87, None, None, DSD_RAW),
-    (0x2fc6, None, None, DSD_RAW),
-    (0x3336, None, None, DSD_RAW),
-    (0x3353, None, None, DSD_RAW),
-    (0x35f4, None, None, DSD_RAW),
-    (0x3842, None, None, DSD_RAW),
-    (0xc502, None, None, DSD_RAW),
+    one(0x2708, 0x0008, UAC1_FEEDBACK_FROM_CAPTURE),
+    one(0x2752, 0x0016, CLOCK_INPUT_1),
+    except(0x2772, &[0x0502], DSD_ON_RAW_DATA),
+    one(0x2772, 0x0230, DSD_ON_ALT_2), // Pro-Ject Pre Box S2 Digital
+    every(0x278b, DSD_ON_RAW_DATA),
+    one(0x278b, 0x5100, DSD_ON_ALT_3), // Rotel RC-1590
+    one(0x27f7, 0x3002, DSD_ON_ALT_3), // W4S DAC-2v2SE
+    one(0x2912, 0x30c8, NO_RATE_READBACK),
+    one(0x291a, 0x8178, FULL_SPEED),
+    every(0x292b, DSD_ON_RAW_DATA),
+    every(0x2972, DSD_ON_RAW_DATA),
+    one(0x2972, 0x0003, FEEDBACK_UNSHIFTED),
+    span(0x2972, 0x0037, 0x0040, RELEASE_BANDWIDTH),
+    span(0x2972, 0x0044, 0x0047, RELEASE_BANDWIDTH),
+    one(0x29a2, 0x0086, DSD_ON_ALT_3), // Mutec MC3+ USB
+    every(0x2a45, IDLE_BEFORE_ALT | DOP_24_BIT),
+    one(0x2a70, 0x1881, MIN_VOLUME_MUTES),
+    every(0x2ab6, DSD_ON_RAW_DATA | RATE_CONTROL),
+    every(0x2afd, DSD_ON_RAW_DATA),
+    one(0x2b53, 0x0023, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x2b53, 0x0024, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x2b53, 0x0031, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x2b73, 0x0047, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x2b89, 0x012a, DOP_24_BIT),
+    one(0x2bdf, 0x0280, CONTROL_PAUSE_2MS),
+    every(0x2d87, DSD_ON_RAW_DATA),
+    one(0x2d95, 0x8011, CONTROL_PAUSE_2MS),
+    one(0x2d95, 0x8021, CONTROL_PAUSE_2MS),
+    one(0x2d99, 0x0026, MIN_VOLUME_MUTES),
+    one(0x2d99, 0xe058, RATE_CONTROL),
+    one(0x2e50, 0x0006, RATE_CONTROL),
+    except(0x2fc6, &[0xf06b, 0xf0b5, 0xf0b7], DSD_ON_RAW_DATA),
+    one(0x2fc6, 0xf010, RELEASE_BANDWIDTH),
+    one(0x2fc6, 0xf06b, CONTROL_PAUSE_20MS),
+    one(0x2fc6, 0xf0b5, CONTROL_PAUSE_2MS),
+    one(0x2fc6, 0xf0b7, CONTROL_PAUSE_2MS),
+    one(0x30be, 0x1014, RELEASE_BANDWIDTH),
+    one(0x30be, 0x1015, RELEASE_BANDWIDTH),
+    every(0x3206, NOT_A_DAC),
+    one(0x3255, 0x0000, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
+    one(0x32bb, 0x0004, DSD_ON_RAW_DATA),
+    one(0x32bb, 0x0082, RATE_CONTROL),
+    one(0x32bb, 0x00c0, RELEASE_BANDWIDTH),
+    every(0x3302, NO_ALTS_7_8),
+    one(0x3302, 0x17c2, ALT_PAUSE_50MS),
+    one(0x3302, 0x39c3, DSD_ON_RAW_DATA),
+    every(0x3336, DSD_ON_RAW_DATA),
+    every(0x3353, DSD_ON_RAW_DATA),
+    one(0x339b, 0x3a07, MIN_VOLUME_MUTES),
+    one(0x3443, 0x930d, NO_RATE_READBACK),
+    every(0x3542, RATE_CONTROL),
+    one(0x35d8, 0x011d, DSD_ON_RAW_DATA),
+    every(0x35f4, DSD_ON_RAW_DATA),
+    one(0x36f9, 0xc009, ALT_PAUSE_50MS),
+    one(0x3703, 0x2000, SWAPPED_RATE_FAMILIES),
+    every(0x3842, DSD_ON_RAW_DATA),
+    one(0x3c20, 0x3d21, ALT_PAUSE_50MS),
+    one(0x413c, 0xa506, NO_RATE_READBACK),
+    one(0x6b42, 0x0042, DSD_ON_ALT_3), // MSB Technology
+    one(0x84ef, 0x002a, FEEDBACK_FROM_NEXT_CAPTURE),
+    one(0x84ef, 0x0082, LINEAR_VOLUME),
+    one(0xa604, 0x0715, NOT_A_DAC),
+    every(0xc502, DSD_ON_RAW_DATA),
+    every(0xe5b7, RATE_CONTROL),
+];
+
+/// Devices whose playback takes its rate from a given capture endpoint:
+/// vendor, product, endpoint address and interface (`implicit.c`).
+const CAPTURE_FEEDBACK: &[(u16, u16, u8, u8)] = &[
+    (0x0499, 0x172a, 0x86, 2), // Yamaha MODX
+    (0x0499, 0x172f, 0x81, 2), // Steinberg UR22C
+    (0x0763, 0x2030, 0x81, 3), // M-Audio Fast Track C400
+    (0x0763, 0x2031, 0x81, 3), // M-Audio Fast Track C600
+    (0x0763, 0x2080, 0x81, 2), // M-Audio FastTrack Ultra
+    (0x0763, 0x2081, 0x81, 2), // M-Audio FastTrack Ultra
+    (0x0d9a, 0x00df, 0x81, 2), // RTX6001
+    (0x1686, 0xf029, 0x82, 2), // Zoom UAC-2
+    (0x19f7, 0x000a, 0x84, 3), // RODE AI-1
+    (0x22f0, 0x0006, 0x81, 3), // Allen&Heath Qu-16
+    (0x2466, 0x8003, 0x86, 2), // Fractal Audio Axe-Fx II
+    (0x2466, 0x8010, 0x81, 2), // Fractal Audio Axe-Fx III
+    (0x31e9, 0x0001, 0x81, 2), // Solid State Logic SSL2
+    (0x31e9, 0x0002, 0x81, 2), // Solid State Logic SSL2+
 ];
 
 /// Where the rate of an asynchronous sink without a feedback endpoint comes
@@ -579,7 +810,8 @@ pub enum VolumeScale {
     Raw,
 }
 
-/// The DragonFly 0..50 variant, hardware 1.2, from Linux.
+/// The measured dB of a volume control from 0 to 50: the AudioQuest
+/// DragonFly 0..50 variant, hardware 1.2, from Linux.
 const DRAGONFLY: &[(i16, i16, f64, f64)] = &[
     (0, 1, -53.00, -49.70),
     (2, 5, -47.10, -41.60),
@@ -608,13 +840,11 @@ pub struct Quirks {
     vendor: u16,
     product: u16,
     release: u16,
-    flags: u64,
+    needs: Needs,
     /// The manufacturer string starts with `MV-SILICON`.
     mv_silicon: bool,
     /// The product string starts with `ToneX`.
     tonex: bool,
-    /// The manufacturer string contains `Shanling`.
-    shanling: bool,
 }
 
 impl Quirks {
@@ -627,22 +857,13 @@ impl Quirks {
         manufacturer: Option<&str>,
         product_name: Option<&str>,
     ) -> Self {
-        let flags = FLAGS
-            .iter()
-            .find(|(id, entry, name, _)| {
-                *id == vendor
-                    && entry.is_none_or(|entry| entry == product)
-                    && name.is_none_or(|name| manufacturer.unwrap_or_default() == name)
-            })
-            .map_or(NONE, |(.., flags)| *flags);
         Quirks {
             vendor,
             product,
             release,
-            flags,
+            needs: needs_of(vendor, product, manufacturer),
             mv_silicon: manufacturer.is_some_and(|name| name.starts_with("MV-SILICON")),
             tonex: product_name.is_some_and(|name| name.starts_with("ToneX")),
-            shanling: manufacturer.is_some_and(|name| name.contains("Shanling")),
         }
     }
 
@@ -650,41 +871,32 @@ impl Quirks {
     /// offered as an output; `attached` holds the ids of every device
     /// attached.
     pub fn excluded(vendor: u16, product: u16, attached: &[(u16, u16)]) -> bool {
-        match (vendor, product) {
-            (0x05c6, 0x960b | 0x9605) | (0x05e1, 0x202a) => false,
-            (0x05c6 | 0x1058 | 0x152d | 0x3206 | 0x0480 | 0x093a | 0x0bc2 | 0x05e1 | 0x0a5c, _)
-            | (0x046d, 0xc52b | 0xc52f)
-            | (0x1a86, 0x7523)
-            | (0xa604, 0x0715)
-            | (0x1997, 0x9267)
-            | (0x174c, 0x55aa) => true,
-            // The audio of a dock, when its other device is attached.
-            (0x08bb, _) => attached.contains(&(0x1519, 0x0443)),
-            _ => false,
-        }
+        let needs = needs_of(vendor, product, None);
+        needs & NOT_A_DAC != 0 || needs & DOCK_AUDIO != 0 && attached.contains(&(0x1519, 0x0443))
+    }
+
+    fn has(&self, need: Needs) -> bool {
+        self.needs & need != 0
     }
 
     /// The device fails to start when its manufacturer string cannot be
     /// read.
     pub fn requires_manufacturer(&self) -> bool {
-        self.is(0x20b1, 0x3008)
+        self.has(NEEDS_MANUFACTURER)
     }
 
     /// The device is opened once more when its probe fails.
     pub fn retries_open(&self) -> bool {
-        self.is(0x2466, 0x0003)
+        self.has(REOPEN_AFTER_FAILED_PROBE)
     }
 
     /// Alternate settings the device does not play right, taken as absent.
     pub fn skips_alt(&self, version: UacVersion, alt: &StreamingAlt) -> bool {
         let uac2 = version == UacVersion::V2;
-        match (self.vendor, self.product) {
-            (0x041e, 0x30d7) => alt.interface == 2,
-            (0x3302, _) => uac2 && matches!(alt.alt_setting, 7 | 8),
-            (0x1963, _) => uac2 && alt.bits == 16 && alt.subslot == 3,
-            (0x1686, 0xf02c) => uac2 && alt.bits == 16,
-            _ => false,
-        }
+        self.has(NO_INTERFACE_2) && alt.interface == 2
+            || self.has(NO_ALTS_7_8) && uac2 && matches!(alt.alt_setting, 7 | 8)
+            || self.has(NO_16_BIT_ON_SUBSLOT_3) && uac2 && alt.bits == 16 && alt.subslot == 3
+            || self.has(NO_16_BIT) && uac2 && alt.bits == 16
     }
 
     /// Corrects what a USB Audio 1.0 alternate setting declares wrongly: a
@@ -695,26 +907,16 @@ impl Quirks {
         if version != UacVersion::V1 {
             return;
         }
-        if self.is(0x1686, 0x05e5) && alt.subslot == 3 {
+        if self.has(SUBSLOT_3_IS_24_BIT) && alt.subslot == 3 {
             alt.bits = 24;
         }
-        if self.is(0x0763, 0x2012)
+        if self.has(SECOND_CONFIGURATION)
             && matches!(alt.alt_setting, 2 | 3 | 5 | 6)
             && matches!(alt.subslot, 2 | 3)
         {
             alt.big_endian = true;
         }
-        let rate_control = matches!(
-            (self.vendor, self.product),
-            (0x2e50, 0x0006)
-                | (0x0a12, 0x4003..=0x4007 | 0x1004 | 0x1244 | 0x4908)
-                | (0x32bb, 0x0082)
-                | (0x041e, 0x312b | 0x3130)
-                | (0x2d99, 0xe058)
-                | (0x3542 | 0x1686 | 0x2ab6 | 0xe5b7, _)
-        ) || self.vendor == 0x19b5 && self.product > 0x0024
-            || self.vendor == 0x0cd4 && self.product >= 0x101e;
-        if rate_control {
+        if self.has(RATE_CONTROL) {
             alt.rate_control = true;
         }
     }
@@ -722,59 +924,61 @@ impl Quirks {
     /// The Feature Units have no volume control the device takes: their
     /// volumes are left as found.
     pub fn skips_volume_controls(&self) -> bool {
-        self.is(0x16d0, 0x09dd) || self.is(0x1852, 0x50d2)
+        self.has(NO_VOLUME_CONTROLS)
     }
 
     /// The device answers no read of its volume: the volume is the level
     /// last written.
     pub fn volume_unreadable(&self) -> bool {
-        self.is(0x262a, 0x1560)
+        self.has(VOLUME_WRITE_ONLY)
     }
 
     /// Without a clock selector, every terminal runs on the first clock
     /// source.
     pub fn first_clock_source(&self) -> bool {
-        self.vendor == 0x041e
+        self.has(FIRST_CLOCK_SOURCE)
     }
 
     /// The input a clock selector is set to, whatever the validity of the
     /// clock sources.
     pub fn clock_input(&self) -> Option<u8> {
-        (self.is(0x2752, 0x0016) || self.is(0x041e, 0x3256)).then_some(1)
+        self.has(CLOCK_INPUT_1).then_some(1)
     }
 
     /// Before an alternate setting is selected, its interface goes to
     /// alternate setting 0.
     pub fn idle_before_alt(&self) -> bool {
-        self.vendor == 0x2a45
+        self.has(IDLE_BEFORE_ALT)
     }
 
     /// The highest DSD multiple, 64 for DSD64, the device plays as native
     /// DSD: Hegel DACs stop at DSD128 or DSD64.
     pub fn native_dsd_multiple(&self) -> Option<u32> {
-        match (self.vendor, self.product) {
-            (0x0d8c, 0x0062) => Some(128),
-            (0x0d8c, 0x0316) => Some(64),
-            _ => None,
+        if self.has(DSD_UP_TO_128) {
+            Some(128)
+        } else if self.has(DSD_UP_TO_64) {
+            Some(64)
+        } else {
+            None
         }
     }
 
     /// The configuration the device must run in: the M-Audio Fast Track Pro
     /// plays 24-bit audio in its configuration 2 only.
     pub fn configuration(&self) -> Option<u8> {
-        self.is(0x0763, 0x2012).then_some(2)
+        self.has(SECOND_CONFIGURATION).then_some(2)
     }
 
     /// DoP is played on 24-bit samples only.
     pub fn dop_24_bit(&self) -> bool {
-        self.vendor == 0x2a45 || self.is(0x2b89, 0x012a)
+        self.has(DOP_24_BIT)
     }
 
     /// The silence a stream plays before the audio, when `asked` is what
     /// the configuration asks: devices that drop the start of a stream need
     /// some.
     pub fn warm_up(&self, asked: Duration) -> Duration {
-        if self.vendor == 0x0495 && asked.is_zero() {
+        if self.has(WARM_UP) && asked.is_zero() {
             Duration::from_millis(500)
         } else {
             asked
@@ -784,29 +988,23 @@ impl Quirks {
     /// The rates of a playback alternate setting, `rates` as the device
     /// reports them, for the devices that report rates they do not play.
     pub fn playback_rates(&self, rates: Vec<u32>) -> Vec<u32> {
-        match (self.vendor, self.product) {
-            (0x0a12, 0x1243) | (0x2466, 0x8003) => vec![48000],
-            (0x0d8c, 0x0103) => vec![44100],
-            (0x0763, 0x2031) => vec![44100, 48000, 88200, 96000],
-            (0x20b1, 0x302e) if !self.shanling => {
-                rates.into_iter().filter(|rate| *rate <= 192000).collect()
-            }
-            _ => rates,
+        if self.has(PLAYS_48K_ONLY) {
+            vec![48000]
+        } else if self.has(PLAYS_44K_ONLY) {
+            vec![44100]
+        } else if self.has(PLAYS_UP_TO_96K) {
+            vec![44100, 48000, 88200, 96000]
+        } else if self.has(PLAYS_UP_TO_192K) {
+            rates.into_iter().filter(|rate| *rate <= 192000).collect()
+        } else {
+            rates
         }
-    }
-
-    fn has(&self, flag: u64) -> bool {
-        self.flags & flag != 0
-    }
-
-    fn is(&self, vendor: u16, product: u16) -> bool {
-        self.vendor == vendor && self.product == product
     }
 
     /// Raw data alternate settings carry native DSD in 32-bit big-endian
     /// words.
     pub fn raw_data_dsd(&self) -> bool {
-        self.has(DSD_RAW)
+        self.has(DSD_ON_RAW_DATA)
     }
 
     /// The native DSD a PCM alternate setting carries, by the number of the
@@ -819,8 +1017,9 @@ impl Quirks {
                 bit_reversed: false,
             })
         };
-        if self.vendor == 0x23ba && self.product < 0x0110 {
-            // Playback Designs: alt 1 is DoP, which the class covers.
+        if self.has(DSD_ON_ALTS_2_3_REVERSED) {
+            // Playback Designs: alternate setting 1 is DoP, which the class
+            // covers.
             let word = match alt_setting {
                 2 => DsdWord::U8,
                 3 => DsdWord::U16Le,
@@ -831,46 +1030,13 @@ impl Quirks {
                 bit_reversed: true,
             });
         }
-        let alt2 = [
-            (0x139f, 0x5504), // Nagra DAC
-            (0x20b1, 0x3089), // Mola-Mola DAC
-            (0x2522, 0x0007), // LH Labs Geek Out 1V5
-            (0x2522, 0x0009), // LH Labs Geek Pulse X Infinity 2V0
-            (0x2522, 0x0012), // LH Labs VI DAC Infinity
-            (0x2772, 0x0230), // Pro-Ject Pre Box S2 Digital
-            (0x16d0, 0x0a23),
-        ];
-        let alt3 = [
-            (0x0d8c, 0x0316), // Hegel HD12 DSD
-            (0x10cb, 0x0103), // The Bit Opus #3
-            (0x16d0, 0x06b2), // NuPrime DAC-10
-            (0x16d0, 0x06b4), // NuPrime Audio HD-AVP/AVA
-            (0x16d0, 0x0733), // Furutech ADL Stratos
-            (0x16d0, 0x09d8), // NuPrime IDA-8
-            (0x16d0, 0x09db), // NuPrime Audio DAC-9
-            (0x16d0, 0x09dd), // Encore mDSD
-            (0x16d0, 0x0ab1), // PureAudio APA DAC
-            (0x16d0, 0xeca1), // PureAudio Lotus DAC5, DAC5 SE, DAC5 Pro
-            (0x1db5, 0x0003), // Bryston BDA3
-            (0x20a0, 0x4143), // WaveIO USB Audio 2.0
-            (0x22e1, 0xca01), // HDTA Serenade DSD
-            (0x249c, 0x9326), // M2Tech Young MkIII
-            (0x2616, 0x0106), // PS Audio NuWave DAC
-            (0x2622, 0x0041), // Audiolab M-DAC+
-            (0x2622, 0x0061), // LEAK Stereo 230
-            (0x278b, 0x5100), // Rotel RC-1590
-            (0x27f7, 0x3002), // W4S DAC-2v2SE
-            (0x29a2, 0x0086), // Mutec MC3+ USB
-            (0x6b42, 0x0042), // MSB Technology
-        ];
-        let id = (self.vendor, self.product);
-        if alt2.contains(&id) {
+        if self.has(DSD_ON_ALT_2) {
             return (alt_setting == 2).then(|| native(DsdWord::U32Be)).flatten();
         }
-        if alt3.contains(&id) {
+        if self.has(DSD_ON_ALT_3) {
             return (alt_setting == 3).then(|| native(DsdWord::U32Be)).flatten();
         }
-        if self.is(0x16d0, 0x071a) {
+        if self.has(DSD_BY_FIRMWARE) {
             // Amanero Combo384, by firmware release.
             return match (alt_setting, self.release) {
                 (2, 0x0199) => native(DsdWord::U32Le),
@@ -886,17 +1052,17 @@ impl Quirks {
     /// An ITF-USB DSD DAC: its last alternate setting carries native DSD,
     /// and a vendor request switches it between PCM and native DSD.
     pub fn dsd_mode_switch(&self) -> bool {
-        self.has(ITF_USB_DSD_DAC)
+        self.has(DSD_BY_VENDOR_REQUEST)
     }
 
     /// Pause after every class-specific control request: 20 ms, or 1 to 2
-    /// and 5 to 6 ms for the shorter flags, of which the longer end.
+    /// and 5 to 6 ms for the shorter ones, of which the longer end.
     pub fn control_delay(&self) -> Duration {
-        Duration::from_millis(if self.has(CTL_MSG_DELAY) {
+        Duration::from_millis(if self.has(CONTROL_PAUSE_20MS) {
             20
-        } else if self.has(CTL_MSG_DELAY_5M) {
+        } else if self.has(CONTROL_PAUSE_6MS) {
             6
-        } else if self.has(CTL_MSG_DELAY_1M) {
+        } else if self.has(CONTROL_PAUSE_2MS) {
             2
         } else {
             0
@@ -905,38 +1071,20 @@ impl Quirks {
 
     /// Pause after every alternate setting selected.
     pub fn interface_delay(&self) -> Duration {
-        Duration::from_millis(if self.has(IFACE_DELAY) { 50 } else { 0 })
+        Duration::from_millis(if self.has(ALT_PAUSE_50MS) { 50 } else { 0 })
     }
 
     /// The device runs at full speed, whatever it is taken to run at.
     pub fn full_speed_only(&self) -> bool {
-        self.vendor == 0x21b4
+        self.has(ALWAYS_FULL_SPEED)
     }
 
     /// The bus speed the device runs at, high speed or not, when it is known
     /// and the kernel does not report it; `usb_version` is its `bcdUSB`.
     pub fn high_speed(&self, usb_version: u16) -> Option<bool> {
-        const FULL: &[(u16, u16)] = &[(0x291a, 0x8178), (0x05ac, 0x110a), (0x04e8, 0xa051)];
-        const HIGH: &[(u16, u16)] = &[
-            (0x0d8c, 0x0158),
-            (0x0944, 0x0210),
-            (0x0bb4, 0x03e0),
-            (0x1935, 0x1036),
-            (0x0582, 0x0130),
-            (0x0582, 0x01d6),
-            (0x0582, 0x01d8),
-            (0x0582, 0x0221),
-            (0x041e, 0x3256),
-            (0x0499, 0x150a),
-            (0x1fc9, 0x8260),
-            (0x1fc9, 0x81dc),
-        ];
-        let id = (self.vendor, self.product);
-        if FULL.contains(&id) {
+        if self.has(FULL_SPEED) {
             Some(false)
-        } else if HIGH.contains(&id)
-            || (matches!(id, (0x18d1, 0x5034 | 0x5025)) && usb_version == 0x0200)
-        {
+        } else if self.has(HIGH_SPEED) || self.has(HIGH_SPEED_ON_USB_2) && usb_version == 0x0200 {
             Some(true)
         } else {
             None
@@ -945,132 +1093,97 @@ impl Quirks {
 
     /// The device runs at high speed when it has a single rate.
     pub fn high_speed_on_one_rate(&self) -> bool {
-        self.is(0x22e1, 0xe202)
+        self.has(HIGH_SPEED_ON_ONE_RATE)
     }
 
     /// Whether the interfaces of a stream go idle when it ends, freeing the
     /// bus bandwidth they hold, when `asked` says whether they should: some
     /// devices need it, others break with it.
     pub fn release_bandwidth(&self, asked: bool) -> bool {
-        const NEEDED: &[(u16, u16)] = &[
-            (0x04e8, 0xa051),
-            (0x04e8, 0xa061),
-            (0x08e4, 0x0165),
-            (0x0bda, 0x492f),
-            (0x0bda, 0x4b95),
-            (0x0bda, 0x4ba6),
-            (0x0bda, 0x4c07),
-            (0x152a, 0x86ef),
-            (0x152a, 0x880c),
-            (0x20b1, 0x301f),
-            (0x22e1, 0xe203),
-            (0x22e1, 0xf009),
-            (0x262a, 0x187a),
-            (0x262a, 0x9302),
-            (0x2fc6, 0xf010),
-            (0x30be, 0x1014),
-            (0x30be, 0x1015),
-            (0x32bb, 0x00c0),
-        ];
-        if self.has(IFACE_SKIP_CLOSE) {
+        if self.has(KEEP_ALT_AFTER_STREAM) {
             false
-        } else if self.vendor == 0x1963 {
-            self.product == 0x00d5 || self.tonex
+        } else if self.has(RELEASE_BY_DEVICE) {
+            self.has(RELEASE_BANDWIDTH) || self.tonex
         } else {
-            asked
-                || self.vendor == 0x0495
-                || (self.vendor == 0x2972 && matches!(self.product, 0x37..=0x40 | 0x44..=0x47))
-                || NEEDED.contains(&(self.vendor, self.product))
+            asked || self.has(RELEASE_BANDWIDTH)
         }
     }
 
     /// Select the alternate setting before setting the sample rate, as USB
     /// Audio 1.0 does, instead of after.
     pub fn interface_first(&self) -> bool {
-        self.has(SET_IFACE_FIRST)
+        self.has(ALT_BEFORE_RATE)
     }
 
     /// The device misbehaves when its sample rate is read: the rate is set
     /// and not read back.
     pub fn skip_rate_readback(&self) -> bool {
-        self.has(GET_SAMPLE_RATE)
+        self.has(NO_RATE_READBACK)
     }
 
     /// A clock selector found on a valid input is not set again.
     pub fn skip_clock_selector(&self) -> bool {
-        self.has(SKIP_CLOCK_SELECTOR)
+        self.has(KEEP_CLOCK_SELECTOR)
     }
 
     /// The clock has fixed rates: with no valid clock source the rate is
     /// not set.
     pub fn ignore_clock_source(&self) -> bool {
-        self.has(IGNORE_CLOCK_SOURCE)
+        self.has(RATE_WITHOUT_VALID_CLOCK)
     }
 
     /// The rates of each alternate setting are checked against its Valid
     /// Alternate Settings control when the device is opened.
     pub fn validate_rates(&self) -> bool {
-        self.has(VALIDATE_RATES)
+        self.has(CHECK_VALID_ALTS)
     }
 
     /// The rate of an alternate setting with a single rate is not set.
     pub fn fixed_rate(&self) -> bool {
-        self.has(FIXED_RATE)
+        self.has(SINGLE_RATE_UNSET)
     }
 
     /// The rate is written even when the clock already runs at it.
     pub fn always_set_rate(&self) -> bool {
-        self.has(ALWAYS_SET_RATE)
+        self.has(REWRITE_RATE)
     }
 
     /// A TEAC device: when the rate changes family, the alternate setting is
     /// selected at once after the rate, before the clock is checked.
     pub fn immediate_interface(&self) -> bool {
-        self.vendor == 0x0644
+        self.has(ALT_RIGHT_AFTER_RATE)
     }
 
     /// The rates a device takes from a clock that answers no RANGE request:
     /// Line6 Helix and Pod Go, Rode Rodecaster Pro, ddHiFi TC44C.
     pub fn fixed_clock_rates(&self) -> Option<&'static [u32]> {
-        const FIXED_48K: &[(u16, u16)] = &[
-            (0x0e41, 0x4241),
-            (0x0e41, 0x4242),
-            (0x0e41, 0x4244),
-            (0x0e41, 0x4246),
-            (0x0e41, 0x4253),
-            (0x0e41, 0x4247),
-            (0x0e41, 0x4248),
-            (0x0e41, 0x4249),
-            (0x0e41, 0x424a),
-            (0x0e41, 0x424b),
-            (0x19f7, 0x0011),
-        ];
-        if self.is(0x262a, 0x9302) {
-            return Some(&[44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000]);
+        if self.has(CLOCK_UP_TO_384K) {
+            Some(&[44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000])
+        } else if self.has(CLOCK_48K_ONLY) {
+            Some(&[48000])
+        } else {
+            None
         }
-        FIXED_48K
-            .iter()
-            .any(|(vendor, product)| self.is(*vendor, *product))
-            .then_some(&[48000])
     }
 
     /// The rates of a USB Audio 1.0 alternate setting, `rates` as its
     /// format descriptor lists them, for the devices that list them wrong
     /// (`parse_audio_format_rates_v1` of Linux).
     pub fn uac1_rates(&self, alt: &StreamingAlt, rates: Vec<u32>) -> Vec<u32> {
-        // C-Media CM6501 and CM6206, Ozone Z90: the 96 kHz alternate
-        // setting says 48 kHz.
-        let cmedia = self.is(0x0d8c, 0x0201)
-            || self.is(0x0d8c, 0x0102)
-            || self.is(0x0d8c, 0x0078)
-            || self.is(0x0ccd, 0x00b1);
         let single =
             matches!(&alt.uac1_rates, Some(Uac1Rates::Discrete(listed)) if listed.len() == 1);
-        if cmedia && single && rates == [48000] && alt.alt_setting == 5 && alt.max_payload == 392 {
+        // C-Media CM6501 and CM6206, Ozone Z90: the 96 kHz alternate
+        // setting says 48 kHz.
+        if self.has(UAC1_ALT_5_IS_96K)
+            && single
+            && rates == [48000]
+            && alt.alt_setting == 5
+            && alt.max_payload == 392
+        {
             return vec![96000];
         }
         // Jabra Evolve 65: only 48 kHz for playback.
-        if (self.is(0x0b0e, 0x030b) || self.is(0x0b0e, 0x030c)) && !single {
+        if self.has(UAC1_PLAYS_48K_ONLY) && !single {
             return vec![48000];
         }
         rates
@@ -1079,10 +1192,10 @@ impl Quirks {
     /// Whether a USB Audio 2.0 playback alternate setting plays `rate`, for
     /// the devices that report every rate of their clock on each alternate
     /// setting but play only some (`parse_uac2_sample_rate_range` of
-    /// Linux): `max_rate` is the Focusrite extension of the format
-    /// descriptor, `val_alt` whether the Valid Alternate Settings control is
-    /// readable and `alts` how many alternate settings the interface has,
-    /// the idle one included.
+    /// Linux): `max_rate` is the highest rate of a 10-byte format
+    /// descriptor, the Focusrite extension, `val_alt` whether the Valid
+    /// Alternate Settings control is readable and `alts` how many alternate
+    /// settings the interface has, the idle one included.
     pub fn plays_rate(
         &self,
         alt_setting: u8,
@@ -1097,8 +1210,8 @@ impl Quirks {
             192000 => rate == 176400 || rate == 192000,
             _ => true,
         };
-        // Presonus Studio 1810c, 1824c and 1824, by their manuals.
-        if self.is(0x194f, 0x010c) || self.is(0x194f, 0x010d) || self.is(0x194f, 0x0107) {
+        // Presonus Studio 1824, 1810c and 1824c, by their manuals.
+        if self.has(RATES_BY_ALT) {
             return match alt_setting {
                 1 => rate <= 48000,
                 2 => rate == 88200 || rate == 96000,
@@ -1106,7 +1219,7 @@ impl Quirks {
                 _ => false,
             };
         }
-        if self.vendor != 0x1235 {
+        if !self.has(RATES_BY_MAX_RATE) {
             return true;
         }
         // The family of rates up to the maximum, without the control.
@@ -1133,66 +1246,48 @@ impl Quirks {
     /// The streaming interfaces are not set to alternate setting 0 when the
     /// device is opened.
     pub fn skip_interface_setup(&self) -> bool {
-        self.has(SKIP_IFACE_SETUP)
+        self.has(ALTS_UNTOUCHED_AT_OPEN)
     }
 
     /// The device swaps the 44.1 and 48 kHz families: a rate of one is set
-    /// as its partner in the other (`QUIRK_FLAG_SWAP_RATES`).
+    /// as its partner in the other.
     pub fn swap_rates(&self) -> bool {
-        self.has(SWAP_RATES)
+        self.has(SWAPPED_RATE_FAMILIES)
     }
 
     /// Whether every packet is filled to the endpoint maximum: the
-    /// `MaxPacketsOnly` attribute, which two devices set wrongly and one
-    /// leaves out.
+    /// `MaxPacketsOnly` attribute, which some devices set wrongly or leave
+    /// out.
     pub fn max_packets_only(&self, attribute: bool) -> bool {
-        attribute && !self.is(0x07fd, 0x0004) && !self.is(0x0a12, 0x1244) || self.is(0x1224, 0x2a25)
+        attribute && !self.has(IGNORE_MAX_PACKETS_ONLY) || self.has(FORCE_MAX_PACKETS_ONLY)
     }
 
     /// Every OUT packet starts with its length in 4 bytes, little endian.
     pub fn tx_length(&self) -> bool {
-        self.has(TX_LENGTH)
+        self.has(LENGTH_PREFIX)
     }
 
     /// Where the rate of an asynchronous sink without a feedback endpoint
     /// of a function of `version` comes from (`playback_implicit_fb_quirks`).
     pub fn implicit(&self, version: UacVersion) -> Implicit {
-        const FIXED: &[(u16, u16, u8, u8)] = &[
-            (0x0763, 0x2030, 0x81, 3), // M-Audio Fast Track C400
-            (0x0763, 0x2031, 0x81, 3), // M-Audio Fast Track C600
-            (0x0763, 0x2080, 0x81, 2), // M-Audio FastTrack Ultra
-            (0x0763, 0x2081, 0x81, 2), // M-Audio FastTrack Ultra
-            (0x2466, 0x8010, 0x81, 2), // Fractal Audio Axe-Fx III
-            (0x31e9, 0x0001, 0x81, 2), // Solid State Logic SSL2
-            (0x31e9, 0x0002, 0x81, 2), // Solid State Logic SSL2+
-            (0x0499, 0x172f, 0x81, 2), // Steinberg UR22C
-            (0x0d9a, 0x00df, 0x81, 2), // RTX6001
-            (0x19f7, 0x000a, 0x84, 3), // RODE AI-1
-            (0x22f0, 0x0006, 0x81, 3), // Allen&Heath Qu-16
-            (0x1686, 0xf029, 0x82, 2), // Zoom UAC-2
-            (0x2466, 0x8003, 0x86, 2), // Fractal Audio Axe-Fx II
-            (0x0499, 0x172a, 0x86, 2), // Yamaha MODX
-        ];
-        // MOTU MicroBook IIc on its audio class interface, and the Behringer
-        // FCA1616, whose capture takes its rate from the playback.
-        if self.has(SKIP_IMPLICIT_FB) || self.is(0x07fd, 0x0004) || self.is(0x1397, 0x0004) {
+        // Among others the MOTU MicroBook IIc on its audio class interface,
+        // and the Behringer FCA1616, whose capture takes its rate from the
+        // playback.
+        if self.has(NO_IMPLICIT_FEEDBACK) {
             return Implicit::Skip;
         }
-        if let Some((.., endpoint, interface)) = FIXED
+        if let Some((.., endpoint, interface)) = CAPTURE_FEEDBACK
             .iter()
-            .find(|(vendor, product, ..)| self.is(*vendor, *product))
+            .find(|(vendor, product, ..)| (*vendor, *product) == (self.vendor, self.product))
         {
             return Implicit::Fixed {
                 endpoint: *endpoint,
                 interface: *interface,
             };
         }
-        // USB Audio 1.0 functions whose capture packets carry the rate.
-        let uac1_generic = version == UacVersion::V1
-            && (matches!(self.vendor, 0x0499 | 0x2367 | 0x0e41)
-                || self.is(0x07fd, 0x000b)
-                || self.is(0x2708, 0x0008));
-        if self.has(GENERIC_IMPLICIT_FB) || uac1_generic {
+        if self.has(FEEDBACK_FROM_NEXT_CAPTURE)
+            || version == UacVersion::V1 && self.has(UAC1_FEEDBACK_FROM_CAPTURE)
+        {
             Implicit::Generic
         } else {
             Implicit::Class
@@ -1202,11 +1297,11 @@ impl Quirks {
     /// What the feedback of the device needs, for a feedback endpoint of
     /// `packet_bytes`.
     pub fn feedback_fix(&self, packet_bytes: usize) -> FeedbackFix {
-        if (self.is(0x0644, 0x8038) || self.is(0x1852, 0x5034)) && packet_bytes == 4 {
+        if self.has(FEEDBACK_WRAPS) && packet_bytes == 4 {
             FeedbackFix::Tenor
-        } else if self.is(0x0493, 0x4170) {
+        } else if self.has(FEEDBACK_STICKS) {
             FeedbackFix::Snap
-        } else if self.is(0x2972, 0x0003) {
+        } else if self.has(FEEDBACK_UNSHIFTED) {
             FeedbackFix::Raw
         } else {
             FeedbackFix::None
@@ -1216,31 +1311,27 @@ impl Quirks {
     /// Feedback packets to ignore at the start of a stream: Playback
     /// Designs devices send wrong values first.
     pub fn skipped_feedback(&self) -> u32 {
-        if self.vendor == 0x23ba { 4 } else { 0 }
+        if self.has(SKIP_EARLY_FEEDBACK) { 4 } else { 0 }
     }
 
     /// Capture URBs of an implicit feedback source to ignore at the start of
     /// a stream: the M-Audio Fast Track C400 and C600 keep a stable latency
     /// only so.
     pub fn skipped_capture(&self) -> u32 {
-        if self.is(0x0763, 0x2030) || self.is(0x0763, 0x2031) {
-            16
-        } else {
-            0
-        }
+        if self.has(SKIP_EARLY_CAPTURE) { 16 } else { 0 }
     }
 
     /// A capture URB of an implicit feedback source with no data still
     /// sends an OUT URB, at the nominal rate.
     pub fn implicit_silence_on_empty(&self) -> bool {
-        self.has(IFB_SILENCE_ON_EMPTY)
+        self.has(SILENCE_ON_EMPTY_CAPTURE)
     }
 
     /// A clock that reports itself invalid is asked again, 50 times every
     /// 100 ms: older MOTU interfaces take more than 2 seconds to switch
     /// their rate or clock source.
     pub fn slow_clock_validity(&self) -> bool {
-        self.is(0x07fd, 0x0004) || self.is(0x07fd, 0x0005)
+        self.has(CLOCK_SLOW_TO_SETTLE)
     }
 
     /// The volume range the device should have reported, from the one it
@@ -1248,8 +1339,6 @@ impl Quirks {
     pub fn volume_range(&self, range: Subrange<i16>) -> Subrange<i16> {
         let mut range = range;
         match (self.vendor, self.product) {
-            // C-Media CM102-A+/102S+.
-            (0x0d8c, 0x0103) => range.min = -256,
             // Microsoft LifeChat LX-3000.
             (0x045e, 0x070f) => range.res = 192,
             // UDA1321/N101.
@@ -1262,20 +1351,22 @@ impl Quirks {
                 range.max = 0;
                 range.res = 1;
             }
-            // PDP Riffmaster for PS4 and PS5: mute below.
-            (0x0e6f, 0x024a | 0x0249) => range.min = -2560,
-            // Moondrop Quark2: mute below.
-            (0x3302, 0x12db) => range.min = -14208,
-            // Huawei CM-Q3: mute below.
-            (0x12d1, 0x3a07) => range.min = -11264,
-            // Moondrop JU Jiu: mute below.
-            (0x31b2, 0x0111) => range.min = -10880,
             // M-Audio Fast Track C400 and C600.
             (0x0763, 0x2030 | 0x2031) => {
                 range.min = 0xb5fb_u16 as i16;
                 range.max = 0xfcfe_u16 as i16;
                 range.res = 0x0073;
             }
+            // C-Media CM102-A+/102S+.
+            (0x0d8c, 0x0103) => range.min = -256,
+            // PDP Riffmaster for PS4 and PS5: mute below.
+            (0x0e6f, 0x024a | 0x0249) => range.min = -2560,
+            // Huawei CM-Q3: mute below.
+            (0x12d1, 0x3a07) => range.min = -11264,
+            // Moondrop JU Jiu: mute below.
+            (0x31b2, 0x0111) => range.min = -10880,
+            // Moondrop Quark2: mute below.
+            (0x3302, 0x12db) => range.min = -14208,
             _ => {}
         }
         range
@@ -1285,7 +1376,7 @@ impl Quirks {
     /// maps to dB (`snd_usb_mixer_fu_apply_quirk`).
     pub fn volume_scale(&self, unit: u8, range: Subrange<i16>) -> VolumeScale {
         let (min, max, res) = (range.min, range.max, range.res);
-        if self.is(0x21b4, 0x0081) && unit == 7 {
+        if self.has(SEGMENTED_VOLUME) && unit == 7 {
             if min == 0 && max == 50 {
                 return VolumeScale::Segments(DRAGONFLY);
             }
@@ -1293,10 +1384,8 @@ impl Quirks {
                 return VolumeScale::Raw;
             }
         }
-        if self.has(MIXER_PLAYBACK_LINEAR_VOL)
-            || self.mv_silicon
-                && !self.has(MIXER_PLAYBACK_MIN_MUTE)
-                && (min, max, res) == (0, 4096, 1)
+        if self.has(LINEAR_VOLUME)
+            || self.mv_silicon && !self.has(MIN_VOLUME_MUTES) && (min, max, res) == (0, 4096, 1)
         {
             VolumeScale::Linear
         } else {
@@ -1306,35 +1395,73 @@ impl Quirks {
 
     /// The lowest value of the volume control mutes.
     pub fn minimum_mutes(&self) -> bool {
-        self.has(MIXER_PLAYBACK_MIN_MUTE)
+        self.has(MIN_VOLUME_MUTES)
     }
 
     /// The quirks that apply, for diagnostics.
     pub fn descriptions(&self) -> Vec<&'static str> {
         [
-            (DSD_RAW, "raw data alternate settings carry native DSD"),
-            (ITF_USB_DSD_DAC, "ITF-USB DSD DAC: native DSD on the last alternate setting, switched by a vendor request"),
-            (CTL_MSG_DELAY | CTL_MSG_DELAY_1M | CTL_MSG_DELAY_5M, "pause after every control request"),
-            (IFACE_DELAY, "50 ms after every alternate setting selected"),
-            (SET_IFACE_FIRST, "alternate setting selected before the rate"),
-            (GET_SAMPLE_RATE, "the rate is not read back"),
-            (SKIP_CLOCK_SELECTOR, "the clock selector is not set again"),
-            (IGNORE_CLOCK_SOURCE, "fixed rates without a valid clock source"),
-            (VALIDATE_RATES, "rates checked against the valid alternate settings"),
-            (FIXED_RATE, "a single rate is not set"),
-            (SKIP_IFACE_SETUP, "interfaces left as found at the open"),
-            (SWAP_RATES, "the 44.1 and 48 kHz families swapped"),
-            (TX_LENGTH, "packets start with their length"),
-            (GENERIC_IMPLICIT_FB, "implicit feedback from the capture interface next to the playback one"),
-            (SKIP_IMPLICIT_FB, "no implicit feedback"),
-            (MIXER_PLAYBACK_MIN_MUTE, "the lowest volume mutes"),
-            (MIXER_PLAYBACK_LINEAR_VOL, "linear volume control"),
+            (
+                DSD_ON_RAW_DATA,
+                "raw data alternate settings carry native DSD",
+            ),
+            (
+                DSD_BY_VENDOR_REQUEST,
+                "ITF-USB DSD DAC: native DSD on the last alternate setting, switched by a vendor request",
+            ),
+            (
+                CONTROL_PAUSE_20MS | CONTROL_PAUSE_6MS | CONTROL_PAUSE_2MS,
+                "pause after every control request",
+            ),
+            (
+                ALT_PAUSE_50MS,
+                "50 ms after every alternate setting selected",
+            ),
+            (
+                ALT_BEFORE_RATE,
+                "alternate setting selected before the rate",
+            ),
+            (NO_RATE_READBACK, "the rate is not read back"),
+            (KEEP_CLOCK_SELECTOR, "the clock selector is not set again"),
+            (
+                RATE_WITHOUT_VALID_CLOCK,
+                "fixed rates without a valid clock source",
+            ),
+            (
+                CHECK_VALID_ALTS,
+                "rates checked against the valid alternate settings",
+            ),
+            (SINGLE_RATE_UNSET, "a single rate is not set"),
+            (
+                ALTS_UNTOUCHED_AT_OPEN,
+                "interfaces left as found at the open",
+            ),
+            (
+                SWAPPED_RATE_FAMILIES,
+                "the 44.1 and 48 kHz families swapped",
+            ),
+            (LENGTH_PREFIX, "packets start with their length"),
+            (
+                FEEDBACK_FROM_NEXT_CAPTURE,
+                "implicit feedback from the capture interface next to the playback one",
+            ),
+            (NO_IMPLICIT_FEEDBACK, "no implicit feedback"),
+            (MIN_VOLUME_MUTES, "the lowest volume mutes"),
+            (LINEAR_VOLUME, "linear volume control"),
         ]
         .into_iter()
-        .filter(|(flag, _)| self.has(*flag))
+        .filter(|(need, _)| self.has(*need))
         .map(|(_, text)| text)
         .collect()
     }
+}
+
+/// The needs of every rule that covers a device.
+fn needs_of(vendor: u16, product: u16, manufacturer: Option<&str>) -> Needs {
+    RULES
+        .iter()
+        .filter(|rule| rule.covers(vendor, product, manufacturer))
+        .fold(0, |needs, rule| needs | rule.needs)
 }
 
 #[cfg(test)]
@@ -1351,7 +1478,7 @@ mod tests {
     }
 
     #[test]
-    fn the_first_matching_entry_decides() {
+    fn products_left_out_of_the_vendor_rule_keep_their_own_needs() {
         let moonriver = Quirks::lookup(0x2fc6, 0xf06b, 0x0100, None, None);
         assert!(!moonriver.raw_data_dsd());
         assert_eq!(moonriver.control_delay(), Duration::from_millis(20));
