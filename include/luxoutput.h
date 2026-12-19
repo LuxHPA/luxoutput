@@ -1,4 +1,4 @@
-/* luxoutput: the native audio output of LuxHPA.
+/* luxoutput: the native audio output of Lux.
  *
  * The library lists the output devices and their volume controls, reads what a device
  * takes, and opens it exactly as asked or refuses. An open output owns its audio thread:

@@ -1,10 +1,10 @@
 # LuxOutput
 
-The native audio output of [LuxHPA](https://luxhpa.github.io): a Rust library that lists the output
+The native audio output of [Lux High Precision Audio](https://luxhpa.github.io): a Rust library that lists the output
 devices, reads what a device takes and opens it exactly at the rate and format of the stream, on
 ALSA, CoreAudio, OSS, WASAPI, ASIO and Android. LuxPlayer and the LuxDroid app play through it.
 
-To download, install and use LuxHPA, see [luxhpa.github.io](https://luxhpa.github.io).
+To download, install and use Lux, see [luxhpa.github.io](https://luxhpa.github.io).
 
 [include/luxoutput.h](include/luxoutput.h) is the C interface of the library; `LuxHPA.Output` is the
 .NET binding over it.

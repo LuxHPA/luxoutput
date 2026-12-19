@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! luxoutput, the native audio output of LuxHPA: CoreAudio on macOS, ALSA on Linux, OSS on
+//! luxoutput, the native audio output of Lux: CoreAudio on macOS, ALSA on Linux, OSS on
 //! FreeBSD, WASAPI and ASIO on Windows, the drivers of LuxDroid on Android, behind the C
 //! interface of `include/luxoutput.h`.
 //!
