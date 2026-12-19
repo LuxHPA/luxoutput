@@ -334,8 +334,8 @@ public readonly record struct OutputRequest(uint Rate, SampleKind Kind, uint For
 /// the open; <see cref="Output.State"/> reports it as it changes. CoreAudio counts it in seconds,
 /// ASIO in frames of the ring; with ALSA, OSS and WASAPI the seconds are null and the frames 0.</summary>
 /// <param name="Id">The identity of the output in its events</param>
-/// <param name="BufferFrames">Frames the device queues</param>
-/// <param name="PeriodFrames">Frames of one device period</param>
+/// <param name="BufferFrames">Frames the device queues; ASIO: four driver buffers</param>
+/// <param name="PeriodFrames">Frames of one device period; ASIO: one driver buffer</param>
 /// <param name="Kind">PCM or DSD</param>
 /// <param name="Format">The <see cref="PcmFormat"/> or <see cref="DsdFormat"/> the ring holds</param>
 /// <param name="FrameBytes">Bytes of one stereo frame in the ring</param>

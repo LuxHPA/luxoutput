@@ -160,8 +160,8 @@ typedef struct lux_request {
  * of the ring; with ALSA, OSS and WASAPI the three latency fields are 0. */
 typedef struct lux_opened {
     uint64_t id;              /* the identity of the output in its events */
-    uint64_t buffer_frames;   /* frames the device queues */
-    uint64_t period_frames;   /* frames of one device period */
+    uint64_t buffer_frames;   /* frames the device queues; ASIO: four driver buffers */
+    uint64_t period_frames;   /* frames of one device period; ASIO: one driver buffer */
     double latency_seconds;   /* CoreAudio: output latency in seconds, valid when latency_known */
     uint32_t kind;            /* LUX_KIND_* */
     uint32_t format;          /* LUX_PCM_* or LUX_DSD_* the ring holds */

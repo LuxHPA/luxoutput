@@ -34,6 +34,9 @@ const OWNER_POLL: Duration = Duration::from_millis(10);
 const FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 /// A completion the callback cannot place: the driver gave no position.
 const UNKNOWN: u64 = u64::MAX;
+/// Driver buffers the ring holds: the application refills it a driver buffer at a time,
+/// with three more queued for the callback meanwhile.
+const RING_BUFFERS: u64 = 4;
 
 /// What the callback tells the owner about the frames it took from the ring.
 pub(super) struct Progress {
@@ -278,15 +281,15 @@ impl Asio {
 }
 impl Sink for Asio {
     fn opened(&self) -> Opened {
-        let frames = u64::from(self.opened.buffer_frames);
+        let period = u64::from(self.opened.buffer_frames);
         Opened {
             representation: self.opened.representation,
             access: self.access,
             direct: false,
             physical_rate: None,
             hardware_volume: self.volume.is_some(),
-            buffer_frames: frames,
-            period_frames: frames,
+            buffer_frames: RING_BUFFERS * period,
+            period_frames: period,
             latency: Latency {
                 seconds: None,
                 frames: self.opened.output_latency_frames,
@@ -435,6 +438,26 @@ mod tests {
         assert_eq!(left, [1, 2, 5, 6, 0, 0, 0, 0]);
         assert_eq!(right, [3, 4, 7, 8, 0, 0, 0, 0]);
         assert_eq!(shared.queued(), 0);
+    }
+
+    #[test]
+    fn a_short_read_while_playing_is_one_underrun() {
+        let (mut state, shared) =
+            state(Binding::Pcm(48_000), Representation::Pcm(PcmFormat::S16Le));
+        shared.set_playing(true);
+        let (mut left, mut right) = ([0u8; 8], [0u8; 8]);
+        state.render(&mut left, &mut right, time(0, 1)).unwrap();
+        state.render(&mut left, &mut right, time(0, 0)).unwrap();
+        assert_eq!(shared.status().underruns, 0);
+        write(&shared, &[1; 8]);
+        state.render(&mut left, &mut right, time(4, 0)).unwrap();
+        state.render(&mut left, &mut right, time(8, 0)).unwrap();
+        assert_eq!(shared.status().underruns, 1);
+        write(&shared, &[1; 16]);
+        state.render(&mut left, &mut right, time(12, 0)).unwrap();
+        shared.request_flush();
+        state.render(&mut left, &mut right, time(16, 0)).unwrap();
+        assert_eq!(shared.status().underruns, 1);
     }
 
     #[test]
