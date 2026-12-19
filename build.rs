@@ -266,16 +266,19 @@ fn build_alsa() {
 }
 
 fn build_coreaudio() {
-    if env::var_os("HOST") != env::var_os("TARGET") {
-        assert!(
-            env::var_os("CC").is_some() && env::var_os("AR").is_some(),
-            "cross compilation requires explicit target CC and AR"
-        );
-    }
     println!("cargo:rerun-if-changed=native/coreaudio_shim.c");
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     let object = out.join("coreaudio_shim.o");
     let mut compiler = Command::new(env::var_os("CC").unwrap_or_else(|| "cc".into()));
+    if env::var_os("CC").is_none() {
+        // The cc of Xcode builds for either processor of the Mac, as -arch names it
+        let arch = match env::var("CARGO_CFG_TARGET_ARCH").expect("Cargo target arch").as_str() {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            other => panic!("no Mac processor for the target arch {other}"),
+        };
+        compiler.args(["-arch", arch]);
+    }
     let status = compiler
         .args([
             "-std=c11",

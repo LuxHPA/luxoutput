@@ -13,7 +13,10 @@
     <LuxOutputFile Condition="$([MSBuild]::IsOSPlatform('Windows'))">luxoutput.dll</LuxOutputFile>
     <LuxOutputFile Condition="$([MSBuild]::IsOSPlatform('OSX'))">libluxoutput.dylib</LuxOutputFile>
     <LuxOutputFile Condition="'$(LuxOutputFile)' == ''">libluxoutput.so</LuxOutputFile>
-    <LuxOutputLibrary>$(LuxOutputCrate)target$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputProfile)$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputFile)</LuxOutputLibrary>
+    <!-- A Rust target triple builds the library for another processor of the host system, such as
+         x86_64-apple-darwin on Apple Silicon; empty builds it for the host. -->
+    <LuxOutputTargetFolder Condition="'$(LuxOutputTarget)' != ''">$(LuxOutputTarget)$([System.IO.Path]::DirectorySeparatorChar)</LuxOutputTargetFolder>
+    <LuxOutputLibrary>$(LuxOutputCrate)target$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputTargetFolder)$(LuxOutputProfile)$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputFile)</LuxOutputLibrary>
   </PropertyGroup>
 
   <!-- Builds the native library of the host with cargo and ships it next to the assembly. An Android
@@ -24,10 +27,13 @@
       <LuxOutputCargoArguments>build --manifest-path "$(LuxOutputCrate)Cargo.toml"</LuxOutputCargoArguments>
       <LuxOutputCargoArguments Condition="'$(LuxOutputProfile)' == 'release'">$(LuxOutputCargoArguments) --release</LuxOutputCargoArguments>
       <LuxOutputCargoArguments Condition="'$(LuxOutputAsio)' == 'true'">$(LuxOutputCargoArguments) --features asio</LuxOutputCargoArguments>
+      <LuxOutputCargoArguments Condition="'$(LuxOutputTarget)' != ''">$(LuxOutputCargoArguments) --target $(LuxOutputTarget)</LuxOutputCargoArguments>
     </PropertyGroup>
     <Exec Command="cargo $(LuxOutputCargoArguments)" />
     <ItemGroup>
-      <None Include="$(LuxOutputLibrary)" Link="$(LuxOutputFile)" CopyToOutputDirectory="PreserveNewest" />
+      <!-- Outside the single-file bundle: the library stays next to the executable, where the player loads it. -->
+      <None Include="$(LuxOutputLibrary)" Link="$(LuxOutputFile)" CopyToOutputDirectory="PreserveNewest"
+            ExcludeFromSingleFile="true" />
     </ItemGroup>
   </Target>
 
