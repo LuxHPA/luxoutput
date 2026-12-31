@@ -151,7 +151,7 @@ pub(crate) struct Stats {
     pub urbs: AtomicU64,
     /// OUT packets the host controller completed with an error.
     pub packet_errors: AtomicU64,
-    /// OUT packets sent shorter than queued.
+    /// OUT packets completed without an error and sent shorter than queued.
     pub short_packets: AtomicU64,
     /// Times an OUT URB was submitted after the audio queued before it had
     /// already played out: the DAC ran dry.
@@ -391,7 +391,7 @@ impl Stream {
             .chain(plan.implicit.map(|implicit| implicit.interface))
             .collect();
         let (notifier, waker) = notifier.unzip();
-        let engine = Engine::new(
+        let mut engine = Engine::new(
             usb.clone(),
             plan,
             source,
@@ -404,6 +404,9 @@ impl Stream {
         let work = Box::new(move || {
             let outcome = std::panic::catch_unwind(AssertUnwindSafe(|| engine.run()))
                 .unwrap_or_else(|_| {
+                    // The kernel writes to the URBs in flight: they come back before their
+                    // buffers are freed.
+                    engine.cancel_all();
                     Err(Error::Unsupported("the streaming thread panicked".into()))
                 });
             *finished.outcome.lock().unwrap_or_else(|e| e.into_inner()) = Some(outcome);
@@ -758,7 +761,7 @@ impl Engine {
         }
     }
 
-    fn run(mut self) -> Result<()> {
+    fn run(&mut self) -> Result<()> {
         prepare_thread(&mut self.slots);
         let outcome = self.stream();
         match &outcome {
@@ -860,10 +863,11 @@ impl Engine {
                 let mut errors = 0;
                 let mut short = 0;
                 for (number, packet) in slot.urb.packets[..packets].iter().enumerate() {
-                    let failed = packet.status != 0 || packet.actual_length != packet.length;
-                    errors += (packet.status != 0) as u64;
-                    short += (packet.actual_length != packet.length) as u64;
-                    if failed && self.logged_errors < LOGGED_ERRORS {
+                    let failed = packet.status != 0;
+                    let cut = !failed && packet.actual_length != packet.length;
+                    errors += failed as u64;
+                    short += cut as u64;
+                    if (failed || cut) && self.logged_errors < LOGGED_ERRORS {
                         self.logged_errors += 1;
                         warn!(
                             "OUT URB {index} (reaped {}) packet {number}: status {} length {} sent {}",
@@ -1320,7 +1324,7 @@ mod tests {
             interrupt: None,
         };
         let stop = Arc::new(AtomicBool::new(false));
-        let engine = Engine::new(
+        let mut engine = Engine::new(
             Arc::new(FakeDac::e1da().plug()),
             plan,
             Box::new(Silence),
