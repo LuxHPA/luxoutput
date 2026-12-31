@@ -3,7 +3,8 @@
 
 //! A USB Audio 2.0 DAC for the tests, which answers the ioctls in place of the kernel: the
 //! E1DA 9039S of the fixtures, whose controls hold what is written to them, which takes every
-//! packet of audio, and whose input endpoints complete their packets without data.
+//! packet of audio, and whose input endpoints complete their packets without data, unless the
+//! test says otherwise. The sources of the tests are here too.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -16,11 +17,12 @@ use rustix::io::Errno;
 use rustix::ioctl::Opcode;
 
 use super::{
-    CONTROL, CtrlTransfer, IsoUrb, REAP_URB, REAP_URB_NDELAY, SET_INTERFACE, SUBMIT_URB,
-    SetInterface, URB_TYPE_ISO, UsbFs,
+    CONTROL, CtrlTransfer, DISCARD_URB, IsoUrb, REAP_URB, REAP_URB_NDELAY, SET_INTERFACE,
+    SUBMIT_URB, SetInterface, URB_TYPE_INTERRUPT, UsbFs,
 };
 use crate::BusSpeed;
 use crate::device::UacDevice;
+use crate::stream::{Fill, Source};
 
 /// The CUR and RANGE requests of USB Audio 2.0.
 const CUR: u8 = 1;
@@ -39,12 +41,33 @@ pub(crate) struct State {
     pub(crate) stuck: Option<(u8, u8, u8)>,
     /// Every alternate setting selected, in order, with its interface.
     pub(crate) selected: Vec<(u8, u8)>,
-    /// The audio sent to the DAC.
+    /// The audio the DAC played: that of the OUT packets completed, as far as they went out.
     pub(crate) sent: Vec<u8>,
+    /// The bytes queued in each OUT packet completed, in order.
+    pub(crate) packets: Vec<usize>,
+    /// The OUT packets that go wrong, by their number: the error and the bytes that go out.
+    pub(crate) mishaps: HashMap<usize, (Option<Errno>, u32)>,
+    /// What the packets of an input endpoint carry, in order; the last one goes on.
+    pub(crate) replies: HashMap<u8, VecDeque<Vec<u8>>>,
+    /// The endpoint that refuses URBs, how many it takes before, and the error.
+    pub(crate) refusing: Option<(u8, usize, Errno)>,
     /// The DAC is gone from the bus.
     pub(crate) unplugged: bool,
-    /// The addresses of the URBs in flight.
-    urbs: VecDeque<usize>,
+    /// The URBs submitted and not reaped yet.
+    pub(crate) in_flight: VecDeque<InFlight>,
+    /// The most OUT packets in flight at once.
+    pub(crate) most_queued: usize,
+    /// How many URBs came back cancelled.
+    pub(crate) cancelled: usize,
+}
+
+/// A URB in flight: its address, its audio and OUT packets, and whether it was cancelled.
+#[derive(Debug)]
+pub(crate) struct InFlight {
+    urb: usize,
+    audio: Vec<u8>,
+    packets: usize,
+    cancelled: bool,
 }
 
 /// A control written: its entity, selector and channel, and the value.
@@ -80,6 +103,54 @@ impl State {
             .flat_map(i16::to_le_bytes)
             .collect();
         self.values.insert(key(RANGE, control), reply);
+    }
+
+    /// Fills `buffer` with the next reply of an endpoint; the bytes written.
+    fn reply(&mut self, endpoint: u8, buffer: &mut [u8]) -> usize {
+        let Some(replies) = self.replies.get_mut(&endpoint) else {
+            return 0;
+        };
+        let reply = replies[0].clone();
+        if replies.len() > 1 {
+            replies.pop_front();
+        }
+        let length = reply.len().min(buffer.len());
+        buffer[..length].copy_from_slice(&reply[..length]);
+        length
+    }
+
+    /// Runs the packets of a URB: the DAC plays its audio, or fills its buffer.
+    fn complete(&mut self, urb: &mut IsoUrb, audio: &[u8]) {
+        let header = &mut urb.header;
+        let input = header.endpoint & 0x80 != 0;
+        // SAFETY: the buffer of a URB of the engine holds `buffer_length` bytes until it is reaped.
+        let buffer = unsafe {
+            std::slice::from_raw_parts_mut(
+                header.buffer.cast::<u8>(),
+                header.buffer_length as usize,
+            )
+        };
+        if header.urb_type == URB_TYPE_INTERRUPT {
+            header.actual_length = self.reply(header.endpoint, buffer) as i32;
+        }
+        let mut offset = 0;
+        for packet in &mut urb.packets[..header.number_of_packets as usize] {
+            let length = packet.length as usize;
+            if input {
+                let room = &mut buffer[offset..offset + length];
+                packet.actual_length = self.reply(header.endpoint, room) as u32;
+            } else {
+                packet.actual_length = packet.length;
+                if let Some((error, sent)) = self.mishaps.get(&self.packets.len()) {
+                    packet.status = error.map_or(0, |error| -error.raw_os_error() as u32);
+                    packet.actual_length = *sent;
+                }
+                self.packets.push(length);
+                self.sent
+                    .extend_from_slice(&audio[offset..][..packet.actual_length as usize]);
+            }
+            offset += length;
+        }
     }
 }
 
@@ -132,20 +203,27 @@ impl FakeDac {
         match opcode {
             REAP_URB => {
                 std::thread::sleep(Duration::from_millis(1));
-                let (urb, status) = match (self.state().urbs.pop_front(), unplugged) {
-                    (Some(urb), false) => (urb as *mut IsoUrb, 0),
-                    (Some(urb), true) => (urb as *mut IsoUrb, -Errno::SHUTDOWN.raw_os_error()),
-                    (None, false) => return Err(Errno::AGAIN.into()),
-                    (None, true) => return Err(Errno::NODEV.into()),
+                let state = &mut *self.state();
+                let Some(reaped) = state.in_flight.pop_front() else {
+                    let error = if unplugged {
+                        Errno::NODEV
+                    } else {
+                        Errno::AGAIN
+                    };
+                    return Err(error.into());
                 };
+                let urb = reaped.urb as *mut IsoUrb;
                 // SAFETY: a URB submitted and not reaped yet, and the pointer the opcode fills.
                 unsafe {
-                    (*urb).header.status = status;
-                    if (*urb).header.endpoint & 0x80 == 0 {
-                        for packet in &mut (*urb).packets {
-                            packet.actual_length = packet.length;
-                        }
-                    }
+                    (*urb).header.status = if unplugged {
+                        -Errno::SHUTDOWN.raw_os_error()
+                    } else if reaped.cancelled {
+                        state.cancelled += 1;
+                        -Errno::NOENT.raw_os_error()
+                    } else {
+                        state.complete(&mut *urb, &reaped.audio);
+                        0
+                    };
                     *arg.cast::<*mut c_void>() = urb.cast();
                 }
                 Ok(0)
@@ -171,16 +249,39 @@ impl FakeDac {
             }
             SUBMIT_URB => {
                 let state = &mut *self.state();
-                // SAFETY: a URB of the engine, whose buffer holds `buffer_length` bytes.
-                unsafe {
-                    let header = &(*arg.cast::<IsoUrb>()).header;
-                    if header.urb_type == URB_TYPE_ISO && header.endpoint & 0x80 == 0 {
-                        let length = header.buffer_length as usize;
-                        let audio = std::slice::from_raw_parts(header.buffer.cast(), length);
-                        state.sent.extend_from_slice(audio);
+                // SAFETY: a URB of the engine.
+                let header = unsafe { &(*arg.cast::<IsoUrb>()).header };
+                if let Some((endpoint, taken, error)) = &mut state.refusing
+                    && *endpoint == header.endpoint
+                {
+                    if *taken == 0 {
+                        return Err((*error).into());
                     }
+                    *taken -= 1;
                 }
-                state.urbs.push_back(arg as usize);
+                let (audio, packets) = if header.endpoint & 0x80 == 0 {
+                    let length = header.buffer_length as usize;
+                    // SAFETY: the buffer of the URB holds `buffer_length` bytes.
+                    let audio = unsafe { std::slice::from_raw_parts(header.buffer.cast(), length) };
+                    (audio.to_vec(), header.number_of_packets as usize)
+                } else {
+                    (Vec::new(), 0)
+                };
+                state.in_flight.push_back(InFlight {
+                    urb: arg as usize,
+                    audio,
+                    packets,
+                    cancelled: false,
+                });
+                let queued = state.in_flight.iter().map(|urb| urb.packets).sum();
+                state.most_queued = state.most_queued.max(queued);
+                Ok(0)
+            }
+            DISCARD_URB => {
+                let state = &mut *self.state();
+                let mut in_flight = state.in_flight.iter_mut();
+                let urb = in_flight.find(|urb| urb.urb == arg as usize);
+                urb.ok_or(Errno::INVAL)?.cancelled = true;
                 Ok(0)
             }
             _ => Ok(0),
@@ -211,4 +312,26 @@ impl FakeDac {
         data[..length].copy_from_slice(&reply[..length]);
         Ok(length as i32)
     }
+}
+
+/// Fills each URB of a stream with a function.
+pub(crate) struct Script<F>(pub(crate) F);
+
+impl<F: FnMut(&mut [u8]) -> Fill + Send> Source for Script<F> {
+    fn fill(&mut self, out: &mut [u8]) -> Fill {
+        (self.0)(out)
+    }
+}
+
+/// A source of `urbs` whole URBs of `sample`.
+pub(crate) fn repeated(sample: u8, urbs: usize) -> Box<dyn Source> {
+    let mut left = urbs;
+    Box::new(Script(move |out: &mut [u8]| {
+        if left == 0 {
+            return Fill::End(0);
+        }
+        left -= 1;
+        out.fill(sample);
+        Fill::Data(out.len())
+    }))
 }

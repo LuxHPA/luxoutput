@@ -1153,8 +1153,9 @@ mod tests {
     use luxoutput_pack::DsdWord;
 
     use super::*;
+    use crate::audio::InterruptEndpoint;
     use crate::stream::Fill;
-    use crate::usbfs::fake::FakeDac;
+    use crate::usbfs::fake::{FakeDac, Script, repeated};
 
     #[test]
     fn e1da_is_assumed_high_speed() {
@@ -1164,28 +1165,6 @@ mod tests {
         let function =
             AudioFunction::parse(&descriptors.configurations[0], false, &quirks).unwrap();
         assert!(assumed_high_speed(&descriptors, &function));
-    }
-
-    /// Fills each URB of a stream with a function.
-    struct Script<F>(F);
-
-    impl<F: FnMut(&mut [u8]) -> Fill + Send> Source for Script<F> {
-        fn fill(&mut self, out: &mut [u8]) -> Fill {
-            (self.0)(out)
-        }
-    }
-
-    /// A source of `urbs` whole URBs of `sample`.
-    fn repeated(sample: u8, urbs: usize) -> Box<dyn Source> {
-        let mut left = urbs;
-        Box::new(Script(move |out: &mut [u8]| {
-            if left == 0 {
-                return Fill::End(0);
-            }
-            left -= 1;
-            out.fill(sample);
-            Fill::Data(out.len())
-        }))
     }
 
     const PCM: Format = Format::Pcm {
@@ -1282,6 +1261,91 @@ mod tests {
             device.start(PCM, 2, StreamConfig::default(), repeated(0x11, 1), None),
             Err(Error::DeviceLost)
         ));
+    }
+
+    #[test]
+    fn the_confirmation_and_the_report_tell_what_played() {
+        let dac = FakeDac::e1da();
+        let stream = dac
+            .open()
+            .start(PCM, 2, StreamConfig::default(), repeated(0x11, 20), None)
+            .unwrap();
+        // 42 packets of 129 frames of 6 bytes fill the 32 KiB of a URB; 13 URBs hold 64 ms.
+        let confirmation = Confirmation {
+            format: PCM,
+            wire: WireFormat::Pcm {
+                subslot: 3,
+                bits: 24,
+                big_endian: false,
+            },
+            channels: 2,
+            interface: 1,
+            alt_setting: 2,
+            clock_rate: 96_000,
+            clock_rate_read: 96_000,
+            clock_read_back: true,
+            clock_valid: Some(true),
+            active_alt_setting: None,
+            high_speed: true,
+            feedback: FeedbackMode::Explicit { endpoint: 0x81 },
+            urb_duration: Duration::from_micros(42 * 125),
+            queue: Duration::from_micros(13 * 42 * 125),
+        };
+        assert_eq!(stream.confirmation(), &confirmation);
+        let report = stream.wait().unwrap();
+        let state = dac.state();
+        assert_eq!(report.confirmation, confirmation);
+        assert_eq!(state.most_queued, 13 * 42);
+        assert_eq!(report.urbs, 20);
+        assert_eq!(report.bytes, state.sent.len() as u64);
+        assert_eq!(report.frames, 20 * 42 * 12);
+    }
+
+    /// The driver on `dac`, with an interrupt endpoint on its AudioControl interface.
+    fn open_with_interrupt(dac: &FakeDac) -> UacDevice {
+        let mut device = dac.open();
+        device.function.interrupt = Some(InterruptEndpoint {
+            address: 0x83,
+            max_packet_size: 6,
+            interval: 8,
+        });
+        device
+    }
+
+    #[test]
+    fn a_volume_the_dac_changes_while_it_plays_reaches_the_listener() {
+        let dac = FakeDac::e1da();
+        let device = open_with_interrupt(&dac);
+        dac.state().hold((3, 2, 0), &(-20i16 * 256).to_le_bytes());
+        // The current volume of the master channel of unit 3 changed.
+        let message = vec![0x00, 0x01, 0x00, 0x02, 0x00, 0x03];
+        dac.state().replies.insert(0x83, [message].into());
+        let (heard, changes) = std::sync::mpsc::channel();
+        let stream = device
+            .start(
+                PCM,
+                2,
+                StreamConfig::default(),
+                repeated(0x11, usize::MAX),
+                Some(Box::new(move |change| heard.send(change.db).unwrap())),
+            )
+            .unwrap();
+        assert_eq!(
+            changes.recv_timeout(Duration::from_secs(10)),
+            Ok(Some(-20.0))
+        );
+        stream.stop().unwrap();
+    }
+
+    #[test]
+    fn a_refused_interrupt_endpoint_leaves_the_audio_playing() {
+        let dac = FakeDac::e1da();
+        let device = open_with_interrupt(&dac);
+        dac.state().refusing = Some((0x83, 0, rustix::io::Errno::NOSPC));
+        let stream = device
+            .start(PCM, 2, StreamConfig::default(), repeated(0x11, 20), None)
+            .unwrap();
+        assert_eq!(stream.wait().unwrap().urbs, 20);
     }
 
     #[test]

@@ -1274,69 +1274,434 @@ fn prepare_thread(slots: &mut [Slot]) {
 mod tests {
     use std::sync::mpsc;
 
-    use super::*;
-    use crate::usbfs::fake::FakeDac;
+    use luxoutput_pack::{DOP_MARKERS, DSD_SILENCE};
+    use rustix::io::Errno;
 
-    struct Silence;
-    impl Source for Silence {
+    use super::*;
+    use crate::audio::UacVersion;
+    use crate::feedback::nominal_q16;
+    use crate::usbfs::fake::{FakeDac, Script, repeated};
+
+    /// The OUT endpoint of the plans, and the input endpoint that paces them.
+    const OUT: u8 = 0x01;
+    const PACER: u8 = 0x82;
+
+    /// Four URBs of 8 packets, of 16-bit stereo paced by the host.
+    fn plan(rate: u32, high_speed: bool) -> Plan {
+        let nominal = nominal_q16(rate, high_speed);
+        let freq_max = nominal + nominal / 2;
+        Plan {
+            interface: 1,
+            endpoint: OUT,
+            frame_bytes: 4,
+            channels: 2,
+            wire: WireFormat::Pcm {
+                subslot: 2,
+                bits: 16,
+                big_endian: false,
+            },
+            high_speed,
+            interval_shift: 0,
+            max_frames: freq_max.div_ceil(1 << 16),
+            fill_max: false,
+            urbs: 4,
+            urb_packets: 8,
+            rate,
+            nominal,
+            freq_max,
+            length_prefix: false,
+            lock_delay: Duration::ZERO,
+            warm_up_frames: 0,
+            feedback: None,
+            implicit: None,
+            interrupt: None,
+        }
+    }
+
+    const FEEDBACK: FeedbackPlan = FeedbackPlan {
+        endpoint: PACER,
+        packet_bytes: 4,
+        interval_shift: 3,
+        urb_packets: 32,
+        fix: FeedbackFix::None,
+        skipped: 0,
+    };
+
+    /// A capture endpoint of frames twice as large as those of [`plan`].
+    const IMPLICIT: ImplicitPlan = ImplicitPlan {
+        interface: 2,
+        endpoint: PACER,
+        packet_bytes: 128,
+        frame_bytes: 8,
+        interval_shift: 0,
+        urb_packets: 8,
+        skipped: 0,
+        silence_on_empty: false,
+    };
+
+    /// Starts `plan` on `dac`.
+    fn start(dac: &FakeDac, plan: Plan, source: Box<dyn Source>) -> Stream {
+        let usb = Arc::new(dac.plug());
+        let urb_duration =
+            packet_interval(plan.high_speed, plan.interval_shift) * plan.urb_packets as u32;
+        let confirmation = Confirmation {
+            format: Format::Pcm {
+                rate: plan.rate,
+                bits: 16,
+            },
+            wire: plan.wire,
+            channels: plan.channels as u8,
+            interface: plan.interface,
+            alt_setting: 1,
+            clock_rate: plan.rate,
+            clock_rate_read: plan.rate,
+            clock_read_back: true,
+            clock_valid: None,
+            active_alt_setting: None,
+            high_speed: plan.high_speed,
+            feedback: FeedbackMode::None,
+            urb_duration,
+            queue: urb_duration * plan.urbs as u32,
+        };
+        let ending = Ending {
+            controls: Controls::new(usb.clone(), UacVersion::V2, 0, Duration::ZERO),
+            endpoint: plan.endpoint,
+            overrun: false,
+            underrun: false,
+        };
+        Stream::start(usb, plan, confirmation, source, None, ending, &ThreadRunner).unwrap()
+    }
+
+    /// Runs `end`, which ends a stream, and fails when the stream hangs.
+    fn ended<T: Send + 'static>(end: impl FnOnce() -> T + Send + 'static) -> T {
+        let (sender, outcome) = mpsc::channel();
+        std::thread::spawn(move || sender.send(end()));
+        outcome
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the stream ends")
+    }
+
+    /// Plays `source` to its end.
+    fn play(dac: &FakeDac, plan: Plan, source: Box<dyn Source>) -> Result<Report> {
+        let stream = start(dac, plan, source);
+        ended(|| stream.wait())
+    }
+
+    /// Frames of 4 bytes that carry their number, from 1 to `last`.
+    struct Numbered {
+        next: u32,
+        last: u32,
+    }
+
+    impl Source for Numbered {
         fn fill(&mut self, out: &mut [u8]) -> Fill {
-            out.fill(0);
+            let mut written = 0;
+            for (frame, number) in out.as_chunks_mut().0.iter_mut().zip(self.next..=self.last) {
+                *frame = number.to_le_bytes();
+                written += 4;
+                self.next += 1;
+            }
+            if self.next > self.last {
+                Fill::End(written)
+            } else {
+                Fill::Data(written)
+            }
+        }
+    }
+
+    fn numbered(last: u32) -> Numbered {
+        Numbered { next: 1, last }
+    }
+
+    /// The numbers of the frames in `audio`; silence is 0.
+    fn numbers(audio: &[u8]) -> Vec<u32> {
+        let frames = audio.as_chunks::<4>().0.iter();
+        frames.map(|frame| u32::from_le_bytes(*frame)).collect()
+    }
+
+    /// Checks that `audio` is the frames up to `last`, each once and in order, then silence.
+    #[track_caller]
+    fn assert_whole(audio: &[u8], last: u32) {
+        let frames = numbers(audio);
+        let (played, padding) = frames.split_at(last as usize);
+        assert!(played.iter().copied().eq(1..=last));
+        assert!(padding.iter().all(|frame| *frame == 0));
+    }
+
+    #[test]
+    fn every_frame_goes_out_once_in_packets_of_the_nominal_rate() {
+        for (rate, high_speed, last) in [
+            (48_000, true, 1000),
+            (44_100, true, 1000),
+            (48_000, false, 3000),
+            (44_100, false, 3000),
+        ] {
+            let dac = FakeDac::e1da();
+            let source = Box::new(numbered(last));
+            let report = play(&dac, plan(rate, high_speed), source).unwrap();
+            let state = dac.state();
+            assert_whole(&state.sent, last);
+            // After each packet the DAC has the whole frames of the time gone by.
+            let mut bytes = 0;
+            for (packets, packet) in (1..).zip(&state.packets) {
+                bytes += packet;
+                let per_second = if high_speed { 8000 } else { 1000 };
+                assert_eq!(bytes, packets * rate as usize / per_second * 4);
+            }
+            assert_eq!(report.frames, u64::from(last));
+            assert_eq!(report.underrun_frames, 0);
+        }
+    }
+
+    #[test]
+    fn packets_follow_a_plausible_feedback_within_the_endpoint() {
+        /// Feedback in Q16.16, as high speed carries it.
+        fn high(frames: f64) -> Vec<u8> {
+            ((frames * 65536.0) as u32).to_le_bytes().to_vec()
+        }
+        // Feedback in 10.14, as full speed carries it.
+        let full = ((44.5 * 16384.0) as u32).to_le_bytes()[..3].to_vec();
+        // The feedback, the frames a packet holds, the frames of 64 packets, and the rate reported.
+        for (rate, high_speed, replies, holds, frames, hz) in [
+            (48_000, true, vec![high(6.5)], 9, 416, Some(52_000.0)),
+            (44_100, false, vec![full], 67, 2848, Some(44_500.0)),
+            (48_000, true, vec![high(6.5), high(18.0)], 9, 416, None),
+            (48_000, true, vec![high(7.5)], 7, 448, Some(60_000.0)),
+        ] {
+            let dac = FakeDac::e1da();
+            let implausible = replies.len() > 1;
+            dac.state().replies.insert(PACER, replies.into());
+            let paced = Plan {
+                max_frames: holds,
+                feedback: Some(FEEDBACK),
+                ..plan(rate, high_speed)
+            };
+            let last = frames * 5;
+            let report = play(&dac, paced, Box::new(numbered(last))).unwrap();
+            let state = dac.state();
+            assert_whole(&state.sent, last);
+            let settled = &state.packets[state.packets.len() - 64..];
+            assert_eq!(settled.iter().sum::<usize>(), frames as usize * 4);
+            let largest = state.packets.iter().max().unwrap() / 4;
+            assert!(largest <= holds as usize);
+            assert_eq!(report.clamped > 0, holds == 7);
+            assert_eq!(report.feedback_rejected > 0, implausible);
+            assert_eq!(report.feedback_mean_hz.map(f64::round), hz);
+        }
+    }
+
+    #[test]
+    fn packets_follow_those_of_the_capture_endpoint() {
+        let dac = FakeDac::e1da();
+        // An empty packet goes out at the nominal rate, one too large as large as they go.
+        let told = [(7, 7), (5, 5), (0, 6), (6, 6), (12, 9)];
+        let captured = told.iter().map(|(frames, _)| vec![0; frames * 8]);
+        let captured = captured.cycle().take(1000).collect();
+        dac.state().replies.insert(PACER, captured);
+        let paced = Plan {
+            implicit: Some(ImplicitPlan {
+                skipped: 2,
+                ..IMPLICIT
+            }),
+            ..plan(48_000, true)
+        };
+        play(&dac, paced, Box::new(numbered(2000))).unwrap();
+        let state = dac.state();
+        assert_whole(&state.sent, 2000);
+        // The queue goes out at the nominal rate, then each packet follows one captured, from
+        // the third capture URB on.
+        let (queue, following) = state.packets.split_at(4 * 8);
+        assert!(queue.iter().all(|bytes| *bytes == 6 * 4));
+        let expected = told.iter().map(|(_, frames)| frames * 4).cycle();
+        assert!(
+            following
+                .iter()
+                .copied()
+                .eq(expected.skip(2 * 8).take(following.len()))
+        );
+        assert!(!following.is_empty());
+        assert_eq!(state.selected, [(1, 0), (2, 0)]);
+    }
+
+    #[test]
+    fn the_warm_up_plays_before_the_first_frame() {
+        let dac = FakeDac::e1da();
+        let warm = Plan {
+            warm_up_frames: 101,
+            ..plan(48_000, true)
+        };
+        let report = play(&dac, warm, Box::new(numbered(500))).unwrap();
+        let state = dac.state();
+        let (warm_up, audio) = state.sent.split_at(101 * 4);
+        assert!(warm_up.iter().all(|byte| *byte == 0));
+        assert_whole(audio, 500);
+        assert_eq!((report.frames, report.underrun_frames), (500, 0));
+    }
+
+    #[test]
+    fn dop_markers_alternate_across_the_silence() {
+        let dac = FakeDac::e1da();
+        // An odd number of frames in each URB, 45, so that the markers cross them out of step.
+        let dop = Plan {
+            wire: WireFormat::Dop { subslot: 4 },
+            frame_bytes: 8,
+            warm_up_frames: 101,
+            ..plan(45_000, true)
+        };
+        let mut turn = 0;
+        let source = Script(move |out: &mut [u8]| {
+            turn += 1;
+            out.fill(0x11);
+            match turn {
+                5 => Fill::Data(8),
+                8 => Fill::End(8),
+                _ => Fill::Data(out.len()),
+            }
+        });
+        play(&dac, dop, Box::new(source)).unwrap();
+        let state = dac.state();
+        let samples: Vec<_> = state.sent.chunks(4).collect();
+        for (index, sample) in samples.iter().enumerate() {
+            assert_eq!(sample[3], DOP_MARKERS[index / 2 % 2]);
+        }
+        // The warm-up, and all but one frame of the 45 of the fifth and the eighth URB.
+        let idle = samples.iter().filter(|sample| sample[1] == DSD_SILENCE);
+        assert_eq!(idle.count(), (101 + 44 + 44) * 2);
+    }
+
+    #[test]
+    fn a_gap_counts_once_the_dac_has_locked() {
+        for (lock_delay, counts) in [(Duration::ZERO, true), (Duration::from_secs(3600), false)] {
+            let dac = FakeDac::e1da();
+            let locking = Plan {
+                lock_delay,
+                ..plan(48_000, true)
+            };
+            let mut frames = numbered(1000);
+            let mut turn = 0;
+            // The sixth URB comes empty, and after the 4 ms of the queue have played out.
+            let source = Script(move |out: &mut [u8]| {
+                turn += 1;
+                if turn == 6 {
+                    std::thread::sleep(Duration::from_millis(20));
+                    return Fill::Data(0);
+                }
+                frames.fill(out)
+            });
+            let report = play(&dac, locking, Box::new(source)).unwrap();
+            let mut sent = std::mem::take(&mut dac.state().sent);
+            let gap = sent.drain(5 * 48 * 4..6 * 48 * 4);
+            assert!(gap.into_iter().all(|byte| byte == 0));
+            assert_whole(&sent, 1000);
+            assert_eq!(report.underrun_frames, if counts { 48 } else { 0 });
+            assert_eq!(report.starved > 0, counts);
+        }
+    }
+
+    #[test]
+    fn each_packet_tells_its_length_where_the_device_asks() {
+        let dac = FakeDac::e1da();
+        let prefixed = Plan {
+            length_prefix: true,
+            ..plan(44_100, true)
+        };
+        play(&dac, prefixed, Box::new(numbered(500))).unwrap();
+        let state = dac.state();
+        let mut sent = state.sent.as_slice();
+        let mut audio = Vec::new();
+        for bytes in &state.packets {
+            let (packet, rest) = sent.split_at(*bytes);
+            let (length, frames) = packet.split_at(4);
+            assert_eq!(length, (frames.len() as u32).to_le_bytes());
+            audio.extend_from_slice(frames);
+            sent = rest;
+        }
+        assert_whole(&audio, 500);
+    }
+
+    #[test]
+    fn packets_that_fail_or_go_out_short_are_counted() {
+        let dac = FakeDac::e1da();
+        dac.state().mishaps = [(9, (Some(Errno::XDEV), 0)), (20, (None, 8))].into();
+        let report = play(&dac, plan(48_000, true), Box::new(numbered(1000))).unwrap();
+        assert_eq!((report.packet_errors, report.short_packets), (1, 1));
+        assert!(!report.clean());
+        // The audio goes on: only the 6 frames of the first and the last 4 of the second miss.
+        let lost = |frame: &u32| (55..=60).contains(frame) || (123..=126).contains(frame);
+        let mut heard = numbers(&dac.state().sent);
+        heard.retain(|frame| *frame != 0);
+        assert!(
+            heard
+                .into_iter()
+                .eq((1..=1000).filter(|frame| !lost(frame)))
+        );
+    }
+
+    #[test]
+    fn a_refused_urb_ends_the_stream_with_its_error() {
+        // Refused while the queue fills, and once it plays.
+        for (taken, cancelled) in [(2, 2), (20, 3)] {
+            let dac = FakeDac::e1da();
+            dac.state().refusing = Some((OUT, taken, Errno::NOSPC));
+            let outcome = play(&dac, plan(48_000, true), repeated(0x11, usize::MAX));
+            assert!(matches!(
+                outcome,
+                Err(Error::Io { operation: "submit OUT URB", source })
+                    if source.raw_os_error() == Some(Errno::NOSPC.raw_os_error())
+            ));
+            let state = dac.state();
+            assert_eq!((state.in_flight.len(), state.cancelled), (0, cancelled));
+            assert_eq!(state.selected, [(1, 0)]);
+        }
+        let dac = FakeDac::e1da();
+        dac.state().refusing = Some((OUT, 20, Errno::NODEV));
+        let outcome = play(&dac, plan(48_000, true), repeated(0x11, usize::MAX));
+        assert!(matches!(outcome, Err(Error::DeviceLost)));
+        assert_eq!(dac.state().selected, []);
+    }
+
+    #[test]
+    fn a_source_that_panics_ends_the_stream_with_every_urb_back() {
+        let dac = FakeDac::e1da();
+        let mut urbs = 0;
+        let source = Script(move |out: &mut [u8]| {
+            urbs += 1;
+            assert!(urbs < 10, "the source fails");
             Fill::Data(out.len())
+        });
+        let outcome = play(&dac, plan(48_000, true), Box::new(source));
+        assert!(matches!(outcome, Err(Error::Unsupported(_))));
+        let state = dac.state();
+        assert_eq!((state.in_flight.len(), state.cancelled), (0, 3));
+        assert_eq!(state.selected, [(1, 0)]);
+    }
+
+    #[test]
+    fn a_stream_stopped_or_dropped_takes_back_every_urb() {
+        let ends: [fn(Stream); 2] = [|stream| assert!(stream.stop().is_ok()), drop];
+        for end in ends {
+            let dac = FakeDac::e1da();
+            let paced = Plan {
+                feedback: Some(FEEDBACK),
+                ..plan(48_000, true)
+            };
+            let stream = start(&dac, paced, repeated(0x11, usize::MAX));
+            ended(move || end(stream));
+            let state = dac.state();
+            // The one reaped before the loop sees the stop is not cancelled.
+            let urbs = 4 + FEEDBACK_URBS;
+            assert_eq!((state.in_flight.len(), state.cancelled), (0, urbs - 1));
+            assert_eq!(state.selected, [(1, 0)]);
         }
     }
 
     #[test]
     fn a_capture_endpoint_without_data_ends_the_stream() {
-        let wire = WireFormat::Pcm {
-            subslot: 2,
-            bits: 16,
-            big_endian: false,
+        let paced = Plan {
+            implicit: Some(IMPLICIT),
+            ..plan(48_000, true)
         };
-        let plan = Plan {
-            interface: 1,
-            endpoint: 0x01,
-            frame_bytes: 4,
-            channels: 2,
-            wire,
-            high_speed: true,
-            interval_shift: 0,
-            max_frames: 8,
-            fill_max: false,
-            urbs: 4,
-            urb_packets: 8,
-            rate: 48_000,
-            nominal: 6 << 16,
-            freq_max: 9 << 16,
-            length_prefix: false,
-            lock_delay: Duration::ZERO,
-            warm_up_frames: 0,
-            feedback: None,
-            implicit: Some(ImplicitPlan {
-                interface: 2,
-                endpoint: 0x82,
-                packet_bytes: 32,
-                frame_bytes: 4,
-                interval_shift: 0,
-                urb_packets: 8,
-                skipped: 0,
-                silence_on_empty: false,
-            }),
-            interrupt: None,
-        };
-        let stop = Arc::new(AtomicBool::new(false));
-        let mut engine = Engine::new(
-            Arc::new(FakeDac::e1da().plug()),
-            plan,
-            Box::new(Silence),
-            None,
-            stop.clone(),
-            Arc::default(),
-        );
-        let (ended, end) = mpsc::channel();
-        let running = std::thread::spawn(move || ended.send(engine.run()));
-        let outcome = end.recv_timeout(CAPTURE_TIMEOUT * 3);
-        stop.store(true, Ordering::Release);
-        running.join().unwrap().unwrap();
-        assert!(matches!(outcome, Ok(Err(Error::CaptureSilent))));
+        let outcome = play(&FakeDac::e1da(), paced, repeated(0, usize::MAX));
+        assert!(matches!(outcome, Err(Error::CaptureSilent)));
     }
 }
