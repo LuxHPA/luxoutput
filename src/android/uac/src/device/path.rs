@@ -6,6 +6,8 @@
 //! to 0 dB and unmutes as the Linux player does, and the other units, which
 //! it leaves as found and reports when they may change the samples.
 
+use std::ops::RangeInclusive;
+
 use log::{info, warn};
 
 use super::UacDevice;
@@ -79,6 +81,28 @@ impl VolumeControl {
         }
     }
 
+    /// The steps of the range, from the lowest raw value to the highest, which
+    /// is a step even where `res` does not lead to it; for a linear scale from
+    /// the step above silence.
+    pub fn steps(&self) -> Option<RangeInclusive<i64>> {
+        let range = self.range?;
+        let span = range.max.abs_diff(range.min);
+        let highest = i64::from(span.div_ceil(range.res.max(1).unsigned_abs()));
+        let lowest = i64::from(self.scale == VolumeScale::Linear).min(highest);
+        Some(lowest..=highest)
+    }
+
+    /// The raw value of a step of [`VolumeControl::steps`].
+    fn step_raw(range: Subrange<i16>, step: i64) -> i16 {
+        let raw = i64::from(range.min) + step * i64::from(range.res.max(1));
+        raw.min(i64::from(range.max)) as i16
+    }
+
+    /// The dB of a step of [`VolumeControl::steps`].
+    pub fn step_level(&self, step: i64) -> Option<f64> {
+        self.range.map(|range| self.db(Self::step_raw(range, step)))
+    }
+
     /// The highest raw value of the range whose level is at or below `db`;
     /// the lowest one when every value is above it.
     pub fn raw(&self, db: f64) -> Option<i16> {
@@ -86,29 +110,17 @@ impl VolumeControl {
         if !db.is_finite() {
             return None;
         }
-        let step = range.res.max(1) as i32;
-        let (min, max) = (range.min as i32, range.max as i32);
-        let snap = |value: i32| min + (value - min).div_euclid(step) * step;
-        Some(match self.scale {
-            VolumeScale::Db => snap(((db * 256.0).floor() as i32).clamp(min, max)) as i16,
-            _ => {
-                let mut value = snap(max);
-                while value > min && self.db(value as i16) > db {
-                    value -= step;
-                }
-                value.max(min) as i16
-            }
-        })
+        let raw = (0..=*self.steps()?.end())
+            .rev()
+            .map(|step| Self::step_raw(range, step))
+            .find(|raw| self.db(*raw) <= db);
+        Some(raw.unwrap_or(range.min))
     }
 
     /// The lowest level of the range in dB; for a linear scale the step
     /// above silence.
     pub fn min_db(&self) -> Option<f64> {
-        let range = self.range?;
-        Some(match self.scale {
-            VolumeScale::Linear => self.db(range.min.saturating_add(range.res.max(1))),
-            _ => self.db(range.min),
-        })
+        self.step_level(*self.steps()?.start())
     }
 
     /// The highest level of the range in dB.
@@ -347,10 +359,9 @@ impl UacDevice {
     /// Prepares the path of the selected terminal for playback, as the
     /// Linux player does: the hardware volume goes to `db` and its mute to
     /// `mute` when given; every other volume of the Feature Units on the
-    /// paths to the outputs goes to 0 dB, or to its highest level when 0 dB
-    /// is out of its range, and every other mute off. Every other control
-    /// and unit stays as found, and is reported when it may change the
-    /// samples.
+    /// paths to the outputs goes to the level of its range nearest 0 dB, and
+    /// every other mute off. Every other control and unit stays as found, and
+    /// is reported when it may change the samples.
     ///
     /// Nothing plays louder than the level asked for: the hardware volume
     /// goes to its minimum first, and only once it reads it back the other
@@ -500,13 +511,8 @@ impl UacDevice {
                                                 max: 0,
                                                 res: 1,
                                             });
-                                            let db = if level.db(range.min) > 0.0 {
-                                                level.db(range.max)
-                                            } else {
-                                                0.0
-                                            };
                                             target = level
-                                                .raw(db)
+                                                .raw(level.db(range.min).max(0.0))
                                                 .unwrap_or(range.max)
                                                 .to_le_bytes()
                                                 .to_vec();
@@ -771,7 +777,73 @@ impl UacDevice {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+
     use super::*;
+    use crate::BusSpeed;
+    use crate::usbfs::fake::{FakeDac, Written};
+
+    /// The volumes of the feature unit of the DAC: the master channel, which is the hardware
+    /// volume, and the left and right ones.
+    const MASTER: (u8, u8, u8) = (3, 2, 0);
+    const LEFT: (u8, u8, u8) = (3, 2, 1);
+    const RIGHT: (u8, u8, u8) = (3, 2, 2);
+
+    fn open(dac: &FakeDac) -> UacDevice {
+        UacDevice::connect(Arc::new(dac.plug()), BusSpeed::Automatic, false).unwrap()
+    }
+
+    /// The volumes `dac` was asked to take, in order, in 1/256 dB.
+    fn volumes(dac: &FakeDac) -> Vec<((u8, u8, u8), i16)> {
+        let volume = |Written { control, value }: &Written| {
+            (control.1 == 2).then(|| (*control, i16::from_le_bytes([value[0], value[1]])))
+        };
+        dac.state().writes.iter().filter_map(volume).collect()
+    }
+
+    #[test]
+    fn the_other_volumes_rise_with_the_hardware_volume_at_its_minimum() {
+        let dac = FakeDac::e1da();
+        for channel in [LEFT, RIGHT] {
+            dac.state().hold(channel, &(-20i16 * 256).to_le_bytes());
+        }
+        let report = open(&dac).open_path(Some(-60.0), None, false).unwrap();
+        assert_eq!(report.volume_db, Some(-60.0));
+        assert_eq!(report.active, Vec::<String>::new());
+        assert_eq!(
+            volumes(&dac),
+            [
+                (MASTER, -127 * 256),
+                (LEFT, 0),
+                (RIGHT, 0),
+                (MASTER, -60 * 256)
+            ]
+        );
+    }
+
+    #[test]
+    fn restoring_the_path_ends_with_the_hardware_volume() {
+        let dac = FakeDac::e1da();
+        dac.state().hold(MASTER, &(-50i16 * 256).to_le_bytes());
+        dac.state().hold(LEFT, &(-20i16 * 256).to_le_bytes());
+        let device = open(&dac);
+        let report = device.open_path(Some(-60.0), None, false).unwrap();
+        dac.state().writes.clear();
+        device.restore_path(&report).unwrap();
+        assert_eq!(
+            volumes(&dac),
+            [(MASTER, -127 * 256), (LEFT, -20 * 256), (MASTER, -50 * 256)]
+        );
+    }
+
+    #[test]
+    fn a_volume_above_0_db_goes_to_its_lowest_level() {
+        let dac = FakeDac::e1da();
+        dac.state().volume_range(LEFT, 3 * 256, 12 * 256, 256);
+        dac.state().hold(LEFT, &(6i16 * 256).to_le_bytes());
+        open(&dac).open_path(Some(-60.0), None, false).unwrap();
+        assert_eq!(dac.state().held(LEFT), (3i16 * 256).to_le_bytes());
+    }
 
     /// A volume in 1/256 dB over `min..=max` in steps of `res`.
     fn db_volume(min: i16, max: i16, res: i16) -> VolumeControl {
@@ -793,10 +865,12 @@ mod tests {
             db_volume(-32767, 0, 128),
             db_volume(-25600, 0, 96),
             db_volume(-12800, 1536, 3),
+            db_volume(-24397, 0, 128),
         ] {
             let range = volume.range.unwrap();
             let (min_db, step_db) = (volume.min_db().unwrap(), volume.step_db().unwrap());
             let steps = (i32::from(range.max) - i32::from(range.min)) / i32::from(range.res);
+            assert_eq!(volume.raw(12.0), Some(range.max));
             for step in 0..=steps {
                 // The level of a step as an application computes it from the range it reads.
                 let db = min_db + f64::from(step) * step_db;

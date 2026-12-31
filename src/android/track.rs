@@ -187,7 +187,6 @@ pub(crate) fn describe(error: Error) -> String {
 struct Buffers {
     ring: Global<JObject<'static>>,
     silence: Global<JObject<'static>>,
-    silence_bytes: usize,
     /// The memory under the buffers, alive until the track is released.
     _memory: TrackMemory,
 }
@@ -306,7 +305,6 @@ impl Track for JniTrack {
             Ok(Buffers {
                 ring: env.new_global_ref(JObject::from(ring))?,
                 silence: env.new_global_ref(JObject::from(silence))?,
-                silence_bytes,
                 _memory: memory,
             })
         })?;
@@ -328,10 +326,18 @@ impl Track for JniTrack {
         self.put(self.buffers()?.ring.as_obj(), offset, length, timestamp_ns)
     }
 
-    fn write_silence(&self, length: usize, timestamp_ns: Option<i64>) -> Result<usize, String> {
-        let buffers = self.buffers()?;
-        let length = length.min(buffers.silence_bytes);
-        self.put(buffers.silence.as_obj(), 0, length, timestamp_ns)
+    fn write_silence(
+        &self,
+        offset: usize,
+        length: usize,
+        timestamp_ns: Option<i64>,
+    ) -> Result<usize, String> {
+        self.put(
+            self.buffers()?.silence.as_obj(),
+            offset,
+            length,
+            timestamp_ns,
+        )
     }
 
     fn halt(&self) {

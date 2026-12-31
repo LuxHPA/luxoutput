@@ -29,6 +29,8 @@ pub enum Error {
     },
     /// The clock of the stream reports that it is not valid.
     ClockInvalid { clock: u8 },
+    /// The capture endpoint whose packets pace the stream carries no data.
+    CaptureSilent,
     /// A usbfs call failed.
     Io {
         operation: &'static str,
@@ -87,6 +89,10 @@ impl fmt::Display for Error {
             Error::ClockInvalid { clock } => {
                 write!(f, "clock {clock} reports that it is not valid")
             }
+            Error::CaptureSilent => write!(
+                f,
+                "the capture endpoint that paces the stream sends no data"
+            ),
             Error::Io { operation, source } => write!(f, "{operation}: {source}"),
         }
     }

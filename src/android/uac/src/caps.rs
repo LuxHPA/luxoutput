@@ -384,7 +384,7 @@ mod tests {
     }
 
     fn e1da() -> Capabilities {
-        e1da_with(&Quirks::lookup(0x2fc6, 0x6013, 0x0201, None, None))
+        e1da_with(&Quirks::lookup(0x2fc6, 0x6013, 0x0201, None))
     }
 
     const E1DA_RATES: [u32; 8] = [44100, 48000, 88200, 96000, 176400, 192000, 352800, 384000];
@@ -487,7 +487,7 @@ mod tests {
 
     #[test]
     fn raw_data_needs_a_quirk() {
-        let capabilities = e1da_with(&Quirks::lookup(0x1234, 0x5678, 0, None, None));
+        let capabilities = e1da_with(&Quirks::lookup(0x1234, 0x5678, 0, None));
         assert!(
             capabilities
                 .formats()

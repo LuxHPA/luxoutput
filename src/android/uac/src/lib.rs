@@ -22,8 +22,7 @@
 //! - it drives the hardware volume and mute of the Feature Unit on the
 //!   playback path and brings the other units of the path to neutral, and
 //!   while it streams reports the changes the device makes to the volume,
-//!   and ends the stream when its clock fails, as the AudioControl
-//!   interface notifies on its interrupt endpoint.
+//!   as the AudioControl interface notifies on its interrupt endpoint.
 //!
 //! The [`Source`] fills each URB in the wire format of the stream, which
 //! `luxoutput-pack` produces, and the driver sends its samples as they are.

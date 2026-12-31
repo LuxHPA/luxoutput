@@ -132,25 +132,22 @@ impl UacDevice {
                 None
             }
         };
-        let name = |index: u8, what: &str| match index {
-            0 => Ok(Ok(None)),
+        let manufacturer = match device.manufacturer_index {
+            0 => Ok(None),
             index => match probe.string(index) {
-                Ok(name) => Ok(Ok(Some(name))),
-                Err(Error::DeviceLost) => Err(Error::DeviceLost),
+                Ok(name) => Ok(Some(name)),
+                Err(Error::DeviceLost) => return Err(Error::DeviceLost),
                 Err(error) => {
-                    warn!("{what} unreadable: {error}");
-                    Ok(Err(error))
+                    warn!("manufacturer unreadable: {error}");
+                    Err(error)
                 }
             },
         };
-        let manufacturer = name(device.manufacturer_index, "manufacturer")?;
-        let product = name(device.product_index, "product")?.unwrap_or_default();
         let quirks = Quirks::lookup(
             device.vendor_id,
             device.product_id,
             device.device_version,
             manufacturer.as_ref().ok().and_then(Option::as_deref),
-            product.as_deref(),
         );
         let manufacturer = match manufacturer {
             Ok(name) => name,
@@ -781,7 +778,6 @@ impl UacDevice {
                 endpoint: alt.endpoint_address,
                 overrun: alt.data_overrun.readable(),
                 underrun: alt.data_underrun.readable(),
-                idle: self.quirks.release_bandwidth(config.release_bandwidth),
             };
             self.controls.summary("stream start");
             return Stream::start(
@@ -1163,7 +1159,7 @@ mod tests {
     fn e1da_is_assumed_high_speed() {
         let descriptors =
             Descriptors::parse(include_bytes!("../tests/fixtures/e1da-9039s.bin")).unwrap();
-        let quirks = Quirks::lookup(0x2fc6, 0x6013, 0x0201, None, None);
+        let quirks = Quirks::lookup(0x2fc6, 0x6013, 0x0201, None);
         let function =
             AudioFunction::parse(&descriptors.configurations[0], false, &quirks).unwrap();
         assert!(assumed_high_speed(&descriptors, &function));

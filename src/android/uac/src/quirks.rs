@@ -71,14 +71,6 @@ const ALT_BEFORE_RATE: Needs = 1 << 14;
 /// The alternate setting is selected right after the rate, when the rate
 /// changes family, before the clock is checked.
 const ALT_RIGHT_AFTER_RATE: Needs = 1 << 15;
-/// The interfaces stay on their alternate setting when a stream ends
-/// (`QUIRK_FLAG_IFACE_SKIP_CLOSE`).
-const KEEP_ALT_AFTER_STREAM: Needs = 1 << 16;
-/// The interfaces go idle when a stream ends, whatever the setting says.
-const RELEASE_BANDWIDTH: Needs = 1 << 17;
-/// The interfaces go idle when a stream ends only by [`RELEASE_BANDWIDTH`]
-/// or the product name, whatever the setting says.
-const RELEASE_BY_DEVICE: Needs = 1 << 18;
 
 // Control requests.
 
@@ -389,7 +381,7 @@ const RULES: &[Rule] = &[
     every(0x047f, NO_RATE_READBACK | CONTROL_PAUSE_20MS),
     every(0x0480, NOT_A_DAC),
     one(0x0493, 0x4170, FEEDBACK_STICKS),
-    every(0x0495, WARM_UP | RELEASE_BANDWIDTH),
+    every(0x0495, WARM_UP),
     every(0x0499, UAC1_FEEDBACK_FROM_CAPTURE),
     one(0x0499, 0x1506, FEEDBACK_FROM_NEXT_CAPTURE),
     one(0x0499, 0x1509, FEEDBACK_FROM_NEXT_CAPTURE),
@@ -402,10 +394,8 @@ const RULES: &[Rule] = &[
     one(
         0x04e8,
         0xa051,
-        KEEP_CLOCK_SELECTOR | CONTROL_PAUSE_6MS | FULL_SPEED | RELEASE_BANDWIDTH,
+        KEEP_CLOCK_SELECTOR | CONTROL_PAUSE_6MS | FULL_SPEED,
     ),
-    one(0x04e8, 0xa061, RELEASE_BANDWIDTH),
-    one(0x0525, 0xa4ad, KEEP_ALT_AFTER_STREAM),
     one(0x054c, 0x0b8c, ALT_BEFORE_RATE),
     one(0x0556, 0x0014, NO_RATE_READBACK),
     one(0x0572, 0x1b08, MIN_VOLUME_MUTES),
@@ -497,7 +487,6 @@ const RULES: &[Rule] = &[
         CONTROL_PAUSE_2MS | UAC1_FEEDBACK_FROM_CAPTURE,
     ),
     every(0x08bb, DOCK_AUDIO),
-    one(0x08e4, 0x0165, RELEASE_BANDWIDTH),
     every(0x093a, NOT_A_DAC),
     one(0x0944, 0x0210, HIGH_SPEED),
     one(0x0951, 0x16ad, CONTROL_PAUSE_2MS),
@@ -513,11 +502,7 @@ const RULES: &[Rule] = &[
     one(0x0b0e, 0x0349, CONTROL_PAUSE_2MS),
     one(0x0bb4, 0x03e0, HIGH_SPEED),
     every(0x0bc2, NOT_A_DAC),
-    one(0x0bda, 0x492f, RELEASE_BANDWIDTH),
     one(0x0bda, 0x498a, MIN_VOLUME_MUTES),
-    one(0x0bda, 0x4b95, RELEASE_BANDWIDTH),
-    one(0x0bda, 0x4ba6, RELEASE_BANDWIDTH),
-    one(0x0bda, 0x4c07, RELEASE_BANDWIDTH),
     one(0x0bda, 0x8808, ALT_PAUSE_50MS),
     one(0x0c45, 0x6340, NO_RATE_READBACK),
     one(0x0c45, 0x636b, NO_RATE_READBACK),
@@ -576,8 +561,6 @@ const RULES: &[Rule] = &[
     every(0x1511, DSD_ON_RAW_DATA),
     except(0x152a, &[0x85dd, 0x880a], DSD_ON_RAW_DATA),
     one(0x152a, 0x85dd, DSD_ON_RAW_DATA | ALTS_UNTOUCHED_AT_OPEN),
-    one(0x152a, 0x86ef, RELEASE_BANDWIDTH),
-    one(0x152a, 0x880c, RELEASE_BANDWIDTH),
     every(0x152d, NOT_A_DAC),
     one(0x1532, 0x055e, MIN_VOLUME_MUTES),
     one(0x154e, 0x1002, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
@@ -615,8 +598,7 @@ const RULES: &[Rule] = &[
     one(0x194f, 0x010c, RATES_BY_ALT),
     one(0x194f, 0x010d, RATES_BY_ALT),
     one(0x194f, 0x0301, NO_RATE_READBACK),
-    every(0x1963, NO_16_BIT_ON_SUBSLOT_3 | RELEASE_BY_DEVICE),
-    one(0x1963, 0x00d5, RELEASE_BANDWIDTH),
+    every(0x1963, NO_16_BIT_ON_SUBSLOT_3),
     one(0x1997, 0x9267, NOT_A_DAC),
     span(0x19b5, 0x0025, 0xffff, RATE_CONTROL),
     one(0x19f7, 0x0003, MIN_VOLUME_MUTES),
@@ -634,7 +616,6 @@ const RULES: &[Rule] = &[
     except(0x20b1, &[0x2009], DSD_ON_RAW_DATA),
     one(0x20b1, 0x2009, NO_IMPLICIT_FEEDBACK | DSD_ON_RAW_DATA),
     one(0x20b1, 0x3008, NEEDS_MANUFACTURER),
-    one(0x20b1, 0x301f, RELEASE_BANDWIDTH),
     one_not_made_by(0x20b1, 0x302e, "Shanling", PLAYS_UP_TO_192K),
     one(0x20b1, 0x3089, DSD_ON_ALT_2), // Mola-Mola DAC
     every(0x21b4, ALWAYS_FULL_SPEED),
@@ -645,8 +626,6 @@ const RULES: &[Rule] = &[
     every(0x22d9, DSD_ON_RAW_DATA),
     one(0x22e1, 0xca01, DSD_ON_ALT_3), // HDTA Serenade DSD
     one(0x22e1, 0xe202, HIGH_SPEED_ON_ONE_RATE),
-    one(0x22e1, 0xe203, RELEASE_BANDWIDTH),
-    one(0x22e1, 0xf009, RELEASE_BANDWIDTH),
     one(0x22e8, 0xca10, DSD_ON_RAW_DATA),
     every(0x2367, UAC1_FEEDBACK_FROM_CAPTURE),
     // Playback Designs.
@@ -669,14 +648,9 @@ const RULES: &[Rule] = &[
     one(0x2622, 0x0061, DSD_ON_ALT_3), // LEAK Stereo 230
     one(0x262a, 0x0001, DSD_ON_RAW_DATA),
     one(0x262a, 0x1560, VOLUME_WRITE_ONLY),
-    one(0x262a, 0x187a, RELEASE_BANDWIDTH),
     one(0x262a, 0x1a0b, DSD_ON_RAW_DATA),
     // ddHiFi TC44C.
-    one(
-        0x262a,
-        0x9302,
-        DSD_ON_RAW_DATA | RELEASE_BANDWIDTH | CLOCK_UP_TO_384K,
-    ),
+    one(0x262a, 0x9302, DSD_ON_RAW_DATA | CLOCK_UP_TO_384K),
     one(0x2708, 0x0008, UAC1_FEEDBACK_FROM_CAPTURE),
     one(0x2752, 0x0016, CLOCK_INPUT_1),
     except(0x2772, &[0x0502], DSD_ON_RAW_DATA),
@@ -689,8 +663,6 @@ const RULES: &[Rule] = &[
     every(0x292b, DSD_ON_RAW_DATA),
     every(0x2972, DSD_ON_RAW_DATA),
     one(0x2972, 0x0003, FEEDBACK_UNSHIFTED),
-    span(0x2972, 0x0037, 0x0040, RELEASE_BANDWIDTH),
-    span(0x2972, 0x0044, 0x0047, RELEASE_BANDWIDTH),
     one(0x29a2, 0x0086, DSD_ON_ALT_3), // Mutec MC3+ USB
     every(0x2a45, IDLE_BEFORE_ALT | DOP_24_BIT),
     one(0x2a70, 0x1881, MIN_VOLUME_MUTES),
@@ -709,17 +681,13 @@ const RULES: &[Rule] = &[
     one(0x2d99, 0xe058, RATE_CONTROL),
     one(0x2e50, 0x0006, RATE_CONTROL),
     except(0x2fc6, &[0xf06b, 0xf0b5, 0xf0b7], DSD_ON_RAW_DATA),
-    one(0x2fc6, 0xf010, RELEASE_BANDWIDTH),
     one(0x2fc6, 0xf06b, CONTROL_PAUSE_20MS),
     one(0x2fc6, 0xf0b5, CONTROL_PAUSE_2MS),
     one(0x2fc6, 0xf0b7, CONTROL_PAUSE_2MS),
-    one(0x30be, 0x1014, RELEASE_BANDWIDTH),
-    one(0x30be, 0x1015, RELEASE_BANDWIDTH),
     every(0x3206, NOT_A_DAC),
     one(0x3255, 0x0000, DSD_BY_VENDOR_REQUEST | CONTROL_PAUSE_20MS),
     one(0x32bb, 0x0004, DSD_ON_RAW_DATA),
     one(0x32bb, 0x0082, RATE_CONTROL),
-    one(0x32bb, 0x00c0, RELEASE_BANDWIDTH),
     every(0x3302, NO_ALTS_7_8),
     one(0x3302, 0x17c2, ALT_PAUSE_50MS),
     one(0x3302, 0x39c3, DSD_ON_RAW_DATA),
@@ -843,27 +811,17 @@ pub struct Quirks {
     needs: Needs,
     /// The manufacturer string starts with `MV-SILICON`.
     mv_silicon: bool,
-    /// The product string starts with `ToneX`.
-    tonex: bool,
 }
 
 impl Quirks {
-    /// The quirks of a device, by its ids, `bcdDevice`, manufacturer and
-    /// product strings.
-    pub fn lookup(
-        vendor: u16,
-        product: u16,
-        release: u16,
-        manufacturer: Option<&str>,
-        product_name: Option<&str>,
-    ) -> Self {
+    /// The quirks of a device, by its ids, `bcdDevice` and manufacturer string.
+    pub fn lookup(vendor: u16, product: u16, release: u16, manufacturer: Option<&str>) -> Self {
         Quirks {
             vendor,
             product,
             release,
             needs: needs_of(vendor, product, manufacturer),
             mv_silicon: manufacturer.is_some_and(|name| name.starts_with("MV-SILICON")),
-            tonex: product_name.is_some_and(|name| name.starts_with("ToneX")),
         }
     }
 
@@ -1094,19 +1052,6 @@ impl Quirks {
     /// The device runs at high speed when it has a single rate.
     pub fn high_speed_on_one_rate(&self) -> bool {
         self.has(HIGH_SPEED_ON_ONE_RATE)
-    }
-
-    /// Whether the interfaces of a stream go idle when it ends, freeing the
-    /// bus bandwidth they hold, when `asked` says whether they should: some
-    /// devices need it, others break with it.
-    pub fn release_bandwidth(&self, asked: bool) -> bool {
-        if self.has(KEEP_ALT_AFTER_STREAM) {
-            false
-        } else if self.has(RELEASE_BY_DEVICE) {
-            self.has(RELEASE_BANDWIDTH) || self.tonex
-        } else {
-            asked || self.has(RELEASE_BANDWIDTH)
-        }
     }
 
     /// Select the alternate setting before setting the sample rate, as USB
@@ -1470,43 +1415,42 @@ mod tests {
 
     #[test]
     fn vendor_rules_apply_to_every_product() {
-        assert!(Quirks::lookup(0x2fc6, 0x6013, 0x0201, None, None).raw_data_dsd());
+        assert!(Quirks::lookup(0x2fc6, 0x6013, 0x0201, None).raw_data_dsd());
         assert_eq!(
-            Quirks::lookup(0x0644, 0x1234, 0, None, None).interface_delay(),
+            Quirks::lookup(0x0644, 0x1234, 0, None).interface_delay(),
             Duration::from_millis(50)
         );
     }
 
     #[test]
     fn products_left_out_of_the_vendor_rule_keep_their_own_needs() {
-        let moonriver = Quirks::lookup(0x2fc6, 0xf06b, 0x0100, None, None);
+        let moonriver = Quirks::lookup(0x2fc6, 0xf06b, 0x0100, None);
         assert!(!moonriver.raw_data_dsd());
         assert_eq!(moonriver.control_delay(), Duration::from_millis(20));
-        assert!(Quirks::lookup(0x152a, 0x85dd, 0, None, None).raw_data_dsd());
-        assert!(!Quirks::lookup(0x152a, 0x880a, 0, None, None).raw_data_dsd());
-        assert!(!Quirks::lookup(0x2772, 0x0502, 0, None, None).raw_data_dsd());
+        assert!(Quirks::lookup(0x152a, 0x85dd, 0, None).raw_data_dsd());
+        assert!(!Quirks::lookup(0x152a, 0x880a, 0, None).raw_data_dsd());
+        assert!(!Quirks::lookup(0x2772, 0x0502, 0, None).raw_data_dsd());
     }
 
     #[test]
     fn dsd_alternate_settings() {
-        let hegel = Quirks::lookup(0x0d8c, 0x0316, 0, None, None);
+        let hegel = Quirks::lookup(0x0d8c, 0x0316, 0, None);
         assert_eq!(
             hegel.native_dsd(3, 3).map(|dsd| dsd.word),
             Some(DsdWord::U32Be)
         );
         assert_eq!(hegel.native_dsd(2, 3), None);
-        let amanero =
-            |release| Quirks::lookup(0x16d0, 0x071a, release, None, None).native_dsd(2, 2);
+        let amanero = |release| Quirks::lookup(0x16d0, 0x071a, release, None).native_dsd(2, 2);
         assert_eq!(amanero(0x0199).map(|dsd| dsd.word), Some(DsdWord::U32Le));
         assert_eq!(amanero(0x0203).map(|dsd| dsd.word), Some(DsdWord::U32Be));
         assert_eq!(amanero(0x0100), None);
-        let teac = Quirks::lookup(0x0644, 0x8043, 0, None, None);
+        let teac = Quirks::lookup(0x0644, 0x8043, 0, None);
         assert_eq!(
             teac.native_dsd(3, 3).map(|dsd| dsd.word),
             Some(DsdWord::U32Be)
         );
         assert!(
-            Quirks::lookup(0x23ba, 0x0100, 0, None, None)
+            Quirks::lookup(0x23ba, 0x0100, 0, None)
                 .native_dsd(2, 3)
                 .unwrap()
                 .bit_reversed
@@ -1515,9 +1459,9 @@ mod tests {
 
     #[test]
     fn unknown_devices_follow_the_class() {
-        let unknown = Quirks::lookup(0x1234, 0x5678, 0, None, None);
+        let unknown = Quirks::lookup(0x1234, 0x5678, 0, None);
         assert!(unknown.descriptions().is_empty());
         assert_eq!(unknown.implicit(UacVersion::V2), Implicit::Class);
-        assert!(Quirks::lookup(0x2522, 0x0007, 0, None, None).interface_first());
+        assert!(Quirks::lookup(0x2522, 0x0007, 0, None).interface_first());
     }
 }

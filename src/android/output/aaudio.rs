@@ -24,6 +24,7 @@ use luxoutput_uac::{Runner, ThreadRunner};
 use super::{Driver, Granted, Opened, PathCertainty, PlayRequest, Section, Stream, StreamPoll};
 use crate::android::format::SampleFormat;
 use crate::android::lock;
+use crate::android::platform::Platform;
 use crate::android::sink::Feed;
 use crate::android::verify::{self, AaudioGrant, Certainty};
 use crate::stream::Shared;
@@ -51,6 +52,9 @@ const FORMAT_I24_PACKED: i32 = 3;
 const FORMAT_I32: i32 = 4;
 const RTLD_NOW: c_int = 2;
 const START_PROBE_TIMEOUT: Duration = Duration::from_secs(1);
+/// The music volume is read at most this often while an exclusive stream
+/// plays.
+const MUSIC_VOLUME_PERIOD: Duration = Duration::from_secs(1);
 
 unsafe extern "C" {
     fn dlopen(filename: *const c_char, flag: c_int) -> *mut c_void;
@@ -334,8 +338,9 @@ pub(crate) fn open(request: &PlayRequest, exclusive: bool) -> Result<Opened, Str
             exclusive_requested: exclusive,
             requested_device: request.device.id,
             format,
-            music_volume: request.system.music_volume,
-            music_volume_max: request.system.music_volume_max,
+            platform: request.platform.clone(),
+            music_volume: (request.system.music_volume, request.system.music_volume_max),
+            music_volume_read_at: Instant::now(),
             path_certainty: PathCertainty::default(),
         };
         let granted = stream.granted();
@@ -545,6 +550,7 @@ pub(crate) struct CallbackRunner;
 /// The loop of a stream, which the data callback takes once.
 struct RunnerState {
     work: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Set once the data callback has taken the loop.
     called: AtomicBool,
     frame_bytes: usize,
 }
@@ -565,12 +571,12 @@ unsafe extern "C" fn on_runner_data(
     // SAFETY: `user` is the `RunnerState` the stream was opened with, which
     // outlives the stream.
     let state = unsafe { &*user.cast::<RunnerState>() };
-    state.called.store(true, Ordering::Release);
     let work = state
         .work
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .take();
+    state.called.store(true, Ordering::Release);
     if let Some(work) = work {
         // SAFETY: querying the policy of the calling thread.
         let policy = unsafe { sched_getscheduler(0) };
@@ -649,8 +655,11 @@ struct AaudioStream {
     exclusive_requested: bool,
     requested_device: i32,
     format: SampleFormat,
-    music_volume: i32,
-    music_volume_max: i32,
+    platform: Arc<dyn Platform>,
+    /// The music volume of Android and its maximum, which scale the samples of
+    /// an exclusive stream.
+    music_volume: (i32, i32),
+    music_volume_read_at: Instant,
     /// The certainty of the path, decided again when the grant changes.
     path_certainty: PathCertainty<AaudioGrant>,
 }
@@ -672,8 +681,8 @@ impl AaudioStream {
                         format_of_code(stream.get(format)),
                     )
                 }),
-            music_volume: self.music_volume,
-            music_volume_max: self.music_volume_max,
+            music_volume: self.music_volume.0,
+            music_volume_max: self.music_volume.1,
         }
     }
 
@@ -696,6 +705,15 @@ impl Stream for AaudioStream {
 
     fn poll(&mut self) -> StreamPoll {
         let api = self.api;
+        if self.exclusive_requested && self.music_volume_read_at.elapsed() >= MUSIC_VOLUME_PERIOD {
+            self.music_volume_read_at = Instant::now();
+            match self.platform.system() {
+                Ok(system) => {
+                    self.music_volume = (system.music_volume, system.music_volume_max);
+                }
+                Err(error) => log::warn!("music volume not read: {error}"),
+            }
+        }
         // SAFETY: an open stream.
         let frames_read = unsafe { (api.frames_read)(self.stream.raw) }.max(0) as u64;
         let error = self.callback.error.load(Ordering::Acquire);
@@ -778,7 +796,7 @@ impl Stream for AaudioStream {
             ),
             (
                 "Music volume".to_owned(),
-                format!("{} of {}", self.music_volume, self.music_volume_max),
+                format!("{} of {}", grant.music_volume, grant.music_volume_max),
             ),
         ]);
         let evidence =

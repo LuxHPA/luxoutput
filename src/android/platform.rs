@@ -155,8 +155,14 @@ pub trait Track: Send + Sync {
         timestamp_ns: Option<i64>,
     ) -> Result<usize, String>;
 
-    /// Writes up to `length` bytes of the silence like [`Track::write`].
-    fn write_silence(&self, length: usize, timestamp_ns: Option<i64>) -> Result<usize, String>;
+    /// Writes up to `length` bytes of the silence from `offset` like
+    /// [`Track::write`].
+    fn write_silence(
+        &self,
+        offset: usize,
+        length: usize,
+        timestamp_ns: Option<i64>,
+    ) -> Result<usize, String>;
 
     /// Stops at once, dropping the queued data.
     fn halt(&self);

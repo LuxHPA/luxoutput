@@ -641,10 +641,26 @@ impl NativeTrack {
         Ok(track)
     }
 
-    /// Writes up to `length` bytes from `data` without blocking, in whole
-    /// frames of the track: a track with frames of one byte can take part
-    /// of a frame, whose rest it then waits to take.
-    fn write_bytes(&self, data: *const u8, length: usize) -> Result<usize, String> {
+    /// Writes up to `length` bytes from `offset` of the memory `of` chooses,
+    /// without blocking, in whole frames of the track: a track with frames of
+    /// one byte can take part of a frame, whose rest it then waits to take.
+    fn write_from(
+        &self,
+        of: fn(&TrackMemory) -> (*mut u8, usize),
+        offset: usize,
+        length: usize,
+    ) -> Result<usize, String> {
+        let (base, size) = of(self
+            .memory
+            .get()
+            .ok_or("the track has no memory to write from")?);
+        if offset + length > size {
+            return Err(format!(
+                "write of {length} bytes at {offset} past the {size} bytes of the buffer"
+            ));
+        }
+        // SAFETY: `offset + length` is inside the memory the track holds.
+        let data = unsafe { base.add(offset) };
         let write = |offset: usize, length: usize, blocking: bool| {
             // SAFETY: `data` holds `offset + length` bytes, and the track
             // was initialized.
@@ -712,36 +728,16 @@ impl Track for NativeTrack {
         length: usize,
         _timestamp_ns: Option<i64>,
     ) -> Result<usize, String> {
-        let (base, size) = self
-            .memory
-            .get()
-            .ok_or("the track has no memory to write from")?
-            .ring();
-        if offset + length > size {
-            return Err(format!(
-                "write of {length} bytes at {offset} past the {size} bytes of the buffer"
-            ));
-        }
-        // SAFETY: `offset + length` is inside the memory the track holds.
-        self.write_bytes(unsafe { base.add(offset) }, length)
+        self.write_from(TrackMemory::ring, offset, length)
     }
 
-    fn write_silence(&self, length: usize, _timestamp_ns: Option<i64>) -> Result<usize, String> {
-        let (silence, size) = self
-            .memory
-            .get()
-            .ok_or("the track has no memory to write from")?
-            .silence();
-        let mut written = 0;
-        while written < length {
-            let chunk = (length - written).min(size);
-            let bytes = self.write_bytes(silence, chunk)?;
-            written += bytes;
-            if bytes < chunk {
-                break;
-            }
-        }
-        Ok(written)
+    fn write_silence(
+        &self,
+        offset: usize,
+        length: usize,
+        _timestamp_ns: Option<i64>,
+    ) -> Result<usize, String> {
+        self.write_from(TrackMemory::silence, offset, length)
     }
 
     fn halt(&self) {

@@ -28,7 +28,7 @@ use luxoutput_pack::{DsdWord, WireFormat};
 use luxoutput_uac::{
     Buffer, BusSpeed, Capabilities, Confirmation, Entity, FeedbackMode, Fill, Format, Packets,
     PathReport, Report, Source, StreamConfig, StreamFormat, SyncType, UacDevice, UacVersion,
-    UsageType, VolumeChange, VolumeListener, dsd_multiple, parse_rate_ranges,
+    UsageType, VolumeChange, VolumeControl, VolumeListener, dsd_multiple, parse_rate_ranges,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +41,8 @@ use crate::android::sink::Feed;
 use crate::android::verify::{self, Certainty};
 use crate::android::volume;
 use crate::events::{self, Event};
+use crate::format::FixedGain;
+use crate::output::volume::step;
 use crate::stream::Shared;
 
 /// Audio queued in the kernel ahead of the DAC.
@@ -77,7 +79,6 @@ pub(crate) struct UsbOptions {
     buffer: BufferOption,
     packets: PacketsOption,
     bus_speed: BusSpeedOption,
-    release_bandwidth: bool,
     warm_up_ms: u32,
 }
 
@@ -87,7 +88,6 @@ impl Default for UsbOptions {
             buffer: BufferOption::Ms(200),
             packets: PacketsOption::Default,
             bus_speed: BusSpeedOption::Automatic,
-            release_bandwidth: true,
             warm_up_ms: 0,
         }
     }
@@ -120,7 +120,6 @@ impl UsbOptions {
                 PacketsOption::One => Packets::One,
                 PacketsOption::Two => Packets::Two,
             },
-            release_bandwidth: self.release_bandwidth,
             warm_up: Duration::from_millis(self.warm_up_ms.into()),
             runner,
         }
@@ -204,6 +203,18 @@ pub(crate) struct HardwareVolume {
     pub(crate) db: Option<f64>,
     /// The mute the DAC reads back.
     pub(crate) muted: Option<bool>,
+    /// The control the levels are those of.
+    #[serde(skip)]
+    pub(crate) control: Box<VolumeControl>,
+}
+
+impl HardwareVolume {
+    /// The level in dB of the step that takes `gain`, when the range is known.
+    pub(crate) fn level(&self, gain: FixedGain) -> Option<f64> {
+        let steps = self.control.steps()?;
+        let level = |step| self.control.step_level(step).unwrap_or_default();
+        Some(level(step(gain, *steps.start(), *steps.end(), level)))
+    }
 }
 
 fn read_volume(device: &UacDevice) -> Option<HardwareVolume> {
@@ -226,6 +237,7 @@ fn read_volume(device: &UacDevice) -> Option<HardwareVolume> {
         step_db: control.step_db(),
         db,
         muted,
+        control: Box::new(control),
     })
 }
 
@@ -309,6 +321,9 @@ impl Usb {
         let read = {
             let _access = lock(&self.access);
             if lock(&self.active).as_deref() == Some(name.as_str()) {
+                // Playback took the device first: it stays to be read.
+                lock(&self.probes).remove(&name);
+                self.read.notify_all();
                 return;
             }
             log::info!("reading USB device {name}");
@@ -1255,7 +1270,7 @@ impl UsbStream {
                 "Rate of the DAC".to_owned(),
                 match (report.feedback_mean_hz, report.feedback_ppm()) {
                     (Some(mean), Some(ppm)) => format!(
-                        "{mean:.3} Hz, {ppm:+.1} ppm from nominal (mean after the first second)"
+                        "{mean:.3} Hz, {ppm:+.1} ppm from nominal (mean once the feedback settled)"
                     ),
                     _ => "not measured yet".to_owned(),
                 },
@@ -1485,5 +1500,138 @@ impl Stream for UsbStream {
 impl Drop for UsbStream {
     fn drop(&mut self) {
         self.release();
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use luxoutput_uac::{Subrange, VolumeScale};
+
+    use super::*;
+    use crate::android::platform::{
+        AudioRoutes, ClassMembers, Devices, MixerAttributes, SettingRow, SystemInfo, Track,
+        TrackRequest,
+    };
+
+    /// The platform of a read that never reaches the device.
+    struct Untouched;
+
+    impl Platform for Untouched {
+        fn system(&self) -> Result<SystemInfo, String> {
+            unreachable!()
+        }
+        fn devices(&self) -> Result<Devices, String> {
+            unreachable!()
+        }
+        fn attach_current_thread(&self) {
+            unreachable!()
+        }
+        fn min_buffer_size(&self, _: u32, _: i32, _: i32) -> i32 {
+            unreachable!()
+        }
+        fn open_track(&self, _: &TrackRequest) -> Result<Box<dyn Track>, String> {
+            unreachable!()
+        }
+        fn set_bit_perfect_mixer(&self, _: i32, _: &MixerAttributes) -> Result<bool, String> {
+            unreachable!()
+        }
+        fn preferred_mixer(&self, _: i32) -> Result<Option<MixerAttributes>, String> {
+            unreachable!()
+        }
+        fn clear_mixer(&self, _: i32) {
+            unreachable!()
+        }
+        fn system_properties(&self) -> Result<String, String> {
+            unreachable!()
+        }
+        fn audio_routes(&self) -> Result<Option<AudioRoutes>, String> {
+            unreachable!()
+        }
+        fn framework_members(&self) -> Result<Option<Vec<ClassMembers>>, String> {
+            unreachable!()
+        }
+        fn settings(&self) -> Result<Vec<SettingRow>, String> {
+            unreachable!()
+        }
+        fn request_usb_permission(&self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+        fn open_usb_device(&self, _: &str) -> Result<i32, String> {
+            unreachable!()
+        }
+        fn close_usb_device(&self, _: i32) {
+            unreachable!()
+        }
+        fn outputs_changed(&self) {
+            unreachable!()
+        }
+    }
+
+    /// A DAC with a volume over `min..=0`, in 1/256 dB, in steps of `res`.
+    fn volume_over(min: i16, res: i16, scale: VolumeScale) -> HardwareVolume {
+        let control = VolumeControl {
+            terminal: 1,
+            unit: 2,
+            channels: vec![0],
+            range: Some(Subrange { min, max: 0, res }),
+            scale,
+            readable: true,
+            minimum_mutes: false,
+            mute_channels: vec![],
+        };
+        HardwareVolume {
+            has_volume: true,
+            has_mute: false,
+            min_db: control.min_db(),
+            max_db: control.max_db(),
+            step_db: control.step_db(),
+            db: None,
+            muted: None,
+            control: Box::new(control),
+        }
+    }
+
+    /// The level the player follows, written back, leaves the DAC where it is; one level of
+    /// several that the same gain stands for goes to the lowest of them.
+    #[test]
+    fn a_followed_level_written_back_stays() {
+        for (min, res) in [(-96, 0.5), (-93, 0.75), (-60, 1.0), (-127, 0.3)] {
+            let volume = volume_over(min * 256, (res * 256.0) as i16, VolumeScale::Db);
+            let steps = volume.control.steps().unwrap();
+            let level = |step| volume.control.step_level(step).unwrap();
+            for step in steps.clone() {
+                let held = level(step);
+                let gain = volume::followed(held, false, (level(0), 0.0)).left;
+                let written = volume.level(gain).unwrap();
+                let levels = gain.levels();
+                let alone = step == 0 || level(step - 1) < levels.start;
+                if gain.raw() > 0 && alone {
+                    assert_eq!(written, held, "{min} dB by {res} dB");
+                }
+                assert!(written <= held);
+                // The driver sets the raw value of that very step.
+                let raw = volume.control.raw(written).unwrap();
+                assert_eq!(volume.control.db(raw), written);
+            }
+            assert_eq!(volume.level(FixedGain::UNITY), Some(0.0));
+            assert_eq!(volume.level(FixedGain::ZERO), Some(level(0)));
+        }
+    }
+
+    #[test]
+    fn a_linear_volume_stays_above_silence() {
+        let volume = volume_over(-256, 1, VolumeScale::Linear);
+        assert_eq!(volume.level(FixedGain::ZERO), volume.min_db);
+        assert_eq!(volume.level(FixedGain::UNITY), Some(0.0));
+    }
+
+    #[test]
+    fn a_device_that_plays_is_not_left_in_reading() {
+        const NAME: &str = "/dev/bus/usb/001/002";
+        let usb = Usb::default();
+        lock(&usb.probes).insert(NAME.to_owned(), Probe::Reading);
+        *lock(&usb.active) = Some(NAME.to_owned());
+        usb.probe(Arc::new(Untouched), NAME.to_owned());
+        assert!(usb.probe_of(NAME).is_none());
     }
 }

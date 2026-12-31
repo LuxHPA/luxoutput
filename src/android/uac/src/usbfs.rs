@@ -14,6 +14,9 @@ use std::os::fd::OwnedFd;
 
 use rustix::ioctl::{self, Ioctl, IoctlOutput, Opcode, opcode};
 
+#[cfg(test)]
+pub(crate) mod fake;
+
 /// URB type of an isochronous transfer.
 pub const URB_TYPE_ISO: u8 = 0;
 /// URB type of an interrupt transfer.
@@ -140,15 +143,26 @@ pub enum Speed {
 #[derive(Debug)]
 pub struct UsbFs {
     fd: OwnedFd,
+    /// Answers the ioctls in place of the kernel.
+    #[cfg(test)]
+    fake: Option<fake::FakeDac>,
 }
 
 impl UsbFs {
     /// Wraps an open usbfs descriptor.
     pub fn new(fd: OwnedFd) -> Self {
-        UsbFs { fd }
+        UsbFs {
+            fd,
+            #[cfg(test)]
+            fake: None,
+        }
     }
 
     fn call(&self, opcode: Opcode, arg: *mut c_void) -> io::Result<i32> {
+        #[cfg(test)]
+        if let Some(fake) = &self.fake {
+            return fake.call(opcode, arg);
+        }
         loop {
             // SAFETY: callers pass the argument type the opcode requires.
             match unsafe { ioctl::ioctl(&self.fd, Raw { opcode, arg }) } {

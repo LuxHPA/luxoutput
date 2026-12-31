@@ -1149,7 +1149,7 @@ mod tests {
         AudioFunction::parse(
             &Descriptors::parse(E1DA).unwrap().configurations[0],
             false,
-            &Quirks::lookup(0x2fc6, 0x6013, 0x0201, None, None),
+            &Quirks::lookup(0x2fc6, 0x6013, 0x0201, None),
         )
         .unwrap()
     }
@@ -1170,7 +1170,7 @@ mod tests {
             AudioFunction::parse(
                 &configuration,
                 false,
-                &Quirks::lookup(0x2fc6, 0x6013, 0x0201, None, None)
+                &Quirks::lookup(0x2fc6, 0x6013, 0x0201, None)
             )
             .unwrap()
             .interrupt,

@@ -262,8 +262,9 @@ fn write_live(
                     margin
                 };
                 if queued < target {
+                    let (offset, length) = live.silent((target - queued) as usize * frame_bytes);
                     let bytes = track
-                        .write_silence((target - queued) as usize * frame_bytes, timestamp)
+                        .write_silence(offset, length, timestamp)
                         .map_err(|error| format!("write failed: {error}"))?;
                     live.pad((bytes / frame_bytes) as u64);
                     frames_written += (bytes / frame_bytes) as u64;
@@ -564,6 +565,110 @@ impl Stream for TrackStream {
         if self.mixer.is_some() {
             self.platform.clear_mixer(self.device_id);
             log::info!("bit-perfect mixer cleared on device {}", self.device_id);
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(unsafe_code)]
+mod tests {
+    use super::*;
+    use crate::format::{DOP_MARKERS, DsdFormat, Representation};
+
+    /// The DoP stream of the test: 24-bit samples, whose last byte is the marker.
+    const DOP: Representation = Representation::Dsd(DsdFormat::DopPacked24Le);
+    const FRAME_BYTES: usize = 6;
+    const FRAMES: usize = 20_000;
+
+    /// A track that plays at once what it takes, an odd number of frames at a time, until it
+    /// has taken [`FRAMES`].
+    struct Recorder<'a> {
+        memory: TrackMemory,
+        taken: Mutex<Vec<u8>>,
+        stop: &'a AtomicBool,
+    }
+
+    impl Recorder<'_> {
+        fn take(
+            &self,
+            (data, size): (*mut u8, usize),
+            offset: usize,
+            length: usize,
+        ) -> Result<usize, String> {
+            let length = length.min(501 * FRAME_BYTES);
+            assert!(offset + length <= size);
+            let mut taken = lock(&self.taken);
+            // SAFETY: within the memory of the feed, which nothing writes meanwhile.
+            taken.extend(unsafe { std::slice::from_raw_parts(data.add(offset), length) });
+            if taken.len() >= FRAMES * FRAME_BYTES {
+                self.stop.store(true, Ordering::Release);
+            }
+            Ok(length)
+        }
+    }
+
+    impl Track for Recorder<'_> {
+        fn probe_direct(&self) -> Result<DirectProbe, String> {
+            Err("no probe".to_owned())
+        }
+
+        fn attach(&self, _memory: TrackMemory) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn play(&self) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn write(&self, offset: usize, length: usize, _: Option<i64>) -> Result<usize, String> {
+            self.take(self.memory.ring(), offset, length)
+        }
+
+        fn write_silence(
+            &self,
+            offset: usize,
+            length: usize,
+            _: Option<i64>,
+        ) -> Result<usize, String> {
+            self.take(self.memory.silence(), offset, length)
+        }
+
+        fn halt(&self) {}
+
+        fn status(&self) -> Result<TrackStatus, String> {
+            Ok(TrackStatus {
+                sample_rate: 176_400,
+                playback_rate: 176_400,
+                encoding: 0,
+                channel_count: 2,
+                performance_mode: 0,
+                routed_device_id: None,
+                underruns: 0,
+                head_position: (lock(&self.taken).len() / FRAME_BYTES) as i64,
+                buffer_frames: 0,
+            })
+        }
+    }
+
+    #[test]
+    fn silence_continues_the_dop_markers() {
+        let shared = Shared::new(DOP, 64).unwrap();
+        // One frame of audio: the silence after it starts from the other marker.
+        let mut frame = [0; FRAME_BYTES];
+        DOP.silence(&mut frame, DOP_MARKERS[0]);
+        shared.write(&frame);
+        let mut feed = Feed::new(shared, DOP, Arc::default());
+        let stop = AtomicBool::new(false);
+        let track = Recorder {
+            memory: TrackMemory::of(&feed),
+            taken: Mutex::default(),
+            stop: &stop,
+        };
+        write_live(&track, &mut feed, &stop, WRITE_BYTES, 176_400, false).unwrap();
+        let taken = lock(&track.taken);
+        for (n, frame) in taken.as_chunks::<FRAME_BYTES>().0.iter().enumerate() {
+            let marker = DOP_MARKERS[n % 2];
+            assert_eq!([frame[2], frame[5]], [marker; 2], "frame {n}");
         }
     }
 }

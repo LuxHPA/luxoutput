@@ -54,7 +54,8 @@ pub(crate) struct Progress {
 pub(crate) struct Feed {
     reader: Reader,
     frame_bytes: usize,
-    /// Whole frames of silence, which a track writes from.
+    /// An even number of frames of silence, which a track writes from: DoP
+    /// frames with their two markers in turn.
     silence: Arc<[u8]>,
     /// Where the reader writes the silence a track took, to count it.
     scratch: Box<[u8]>,
@@ -66,9 +67,14 @@ pub(crate) struct Feed {
 }
 
 impl Feed {
-    fn new(shared: Arc<Shared>, representation: Representation, progress: Arc<Progress>) -> Self {
+    pub(crate) fn new(
+        shared: Arc<Shared>,
+        representation: Representation,
+        progress: Arc<Progress>,
+    ) -> Self {
         let frame_bytes = representation.frame_bytes() as usize;
-        let mut silence = vec![0; SILENCE_BYTES / frame_bytes * frame_bytes].into_boxed_slice();
+        let pair = 2 * frame_bytes;
+        let mut silence = vec![0; SILENCE_BYTES / pair * pair].into_boxed_slice();
         representation.silence(&mut silence, DOP_MARKERS[0]);
         let scratch = silence.clone();
         Self {
@@ -147,6 +153,14 @@ impl Feed {
         let frames = (bytes / self.frame_bytes) as u64;
         self.reader.consume(frames);
         self.hand(frames);
+    }
+
+    /// The next bytes of the silence, up to `max_bytes` of whole frames, as
+    /// their offset in it and their length: they continue the DoP markers.
+    pub(crate) fn silent(&self, max_bytes: usize) -> (usize, usize) {
+        let offset = self.reader.silence_phase() * self.frame_bytes;
+        let length = max_bytes.min(self.silence.len() - offset);
+        (offset, length / self.frame_bytes * self.frame_bytes)
     }
 
     /// The device took `frames` of the silence.
@@ -478,7 +492,8 @@ impl Sink for AndroidSink {
             mute: volume.has_mute,
         };
         let [setting, _] = HardwareVolumeOffer::DbMaster { control }.preflight(left, right)?;
-        let decibels = setting.ok_or(VolumeError::Native)?.decibels;
+        let gain = setting.ok_or(VolumeError::Native)?.gain;
+        let decibels = volume.level(gain).ok_or(VolumeError::Range)?;
         self.open_driver().map_err(|_| VolumeError::Native)?;
         let driver = self.driver.as_mut().ok_or(VolumeError::Native)?;
         // While the player keeps the level the DAC set on its own, the

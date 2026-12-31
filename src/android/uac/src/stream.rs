@@ -115,9 +115,6 @@ impl Runner for ThreadRunner {
 pub struct StreamConfig {
     pub buffer: Buffer,
     pub packets: Packets,
-    /// The interfaces go idle at the end of the stream, which frees the bus
-    /// bandwidth they hold.
-    pub release_bandwidth: bool,
     /// Silence the stream plays before the audio, while the DAC locks on it.
     pub warm_up: Duration,
     pub runner: Arc<dyn Runner>,
@@ -128,7 +125,6 @@ impl Default for StreamConfig {
         StreamConfig {
             buffer: Buffer::Duration(Duration::from_millis(64)),
             packets: Packets::Default,
-            release_bandwidth: true,
             warm_up: Duration::ZERO,
             runner: Arc::new(ThreadRunner),
         }
@@ -140,7 +136,6 @@ impl std::fmt::Debug for StreamConfig {
         f.debug_struct("StreamConfig")
             .field("buffer", &self.buffer)
             .field("packets", &self.packets)
-            .field("release_bandwidth", &self.release_bandwidth)
             .field("warm_up", &self.warm_up)
             .finish_non_exhaustive()
     }
@@ -174,7 +169,7 @@ pub(crate) struct Stats {
     pub feedback_max: AtomicU64,
     pub feedback_accepted: AtomicU64,
     pub feedback_rejected: AtomicU64,
-    /// Accepted values after the first second, which the statistics cover.
+    /// Accepted values after the settling of the feedback, which the statistics cover.
     pub feedback_measured: AtomicU64,
     pub feedback_sum: AtomicU64,
     pub feedback_shift: AtomicI64,
@@ -240,8 +235,8 @@ pub struct Report {
     pub feedback_accepted: u64,
     pub feedback_rejected: u64,
     pub feedback_shift: Option<i32>,
-    /// Mean, lowest and highest rate the DAC reported after the first
-    /// second, in Hz.
+    /// Mean, lowest and highest rate the DAC reported once its feedback
+    /// settled, in Hz.
     pub feedback_mean_hz: Option<f64>,
     pub feedback_min_hz: Option<f64>,
     pub feedback_max_hz: Option<f64>,
@@ -378,8 +373,6 @@ pub(crate) struct Ending {
     pub endpoint: u8,
     pub overrun: bool,
     pub underrun: bool,
-    /// The interfaces go idle at the end.
-    pub idle: bool,
 }
 
 impl Stream {
@@ -504,7 +497,7 @@ impl Stream {
             };
             report.data_overrun = condition(ending.overrun, UAC2_EP_DATA_OVERRUN);
             report.data_underrun = condition(ending.underrun, UAC2_EP_DATA_UNDERRUN);
-            for interface in self.interfaces.iter().filter(|_| ending.idle) {
+            for interface in &self.interfaces {
                 if let Err(error) = self.usb.set_interface(*interface, 0) {
                     warn!("idle interface {interface}: {error}");
                 }
@@ -645,6 +638,10 @@ const FEEDBACK_URBS: usize = 8;
 /// Lateness of a submission that counts as the DAC running dry: more than
 /// the jitter between a URB completing and the engine reaping it.
 const STARVED_AFTER: Duration = Duration::from_millis(1);
+
+/// How long the DAC stays without audio while the capture endpoint that
+/// paces the stream sends no data, before the stream fails.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(1);
 
 impl Engine {
     fn new(
@@ -828,6 +825,13 @@ impl Engine {
                 {
                     self.submit_out(index, Some(info))?;
                 }
+            }
+            if self.out_in_flight == 0
+                && self
+                    .drained_at
+                    .is_some_and(|drained_at| self.reaped_at > drained_at + CAPTURE_TIMEOUT)
+            {
+                return Err(Error::CaptureSilent);
             }
         }
     }
@@ -1261,4 +1265,75 @@ fn prepare_thread(slots: &mut [Slot]) {
         }
     }
     debug!("{locked} of {} URBs locked in memory", slots.len());
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+    use crate::usbfs::fake::FakeDac;
+
+    struct Silence;
+    impl Source for Silence {
+        fn fill(&mut self, out: &mut [u8]) -> Fill {
+            out.fill(0);
+            Fill::Data(out.len())
+        }
+    }
+
+    #[test]
+    fn a_capture_endpoint_without_data_ends_the_stream() {
+        let wire = WireFormat::Pcm {
+            subslot: 2,
+            bits: 16,
+            big_endian: false,
+        };
+        let plan = Plan {
+            interface: 1,
+            endpoint: 0x01,
+            frame_bytes: 4,
+            channels: 2,
+            wire,
+            high_speed: true,
+            interval_shift: 0,
+            max_frames: 8,
+            fill_max: false,
+            urbs: 4,
+            urb_packets: 8,
+            rate: 48_000,
+            nominal: 6 << 16,
+            freq_max: 9 << 16,
+            length_prefix: false,
+            lock_delay: Duration::ZERO,
+            warm_up_frames: 0,
+            feedback: None,
+            implicit: Some(ImplicitPlan {
+                interface: 2,
+                endpoint: 0x82,
+                packet_bytes: 32,
+                frame_bytes: 4,
+                interval_shift: 0,
+                urb_packets: 8,
+                skipped: 0,
+                silence_on_empty: false,
+            }),
+            interrupt: None,
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let engine = Engine::new(
+            Arc::new(FakeDac::e1da().plug()),
+            plan,
+            Box::new(Silence),
+            None,
+            stop.clone(),
+            Arc::default(),
+        );
+        let (ended, end) = mpsc::channel();
+        let running = std::thread::spawn(move || ended.send(engine.run()));
+        let outcome = end.recv_timeout(CAPTURE_TIMEOUT * 3);
+        stop.store(true, Ordering::Release);
+        running.join().unwrap().unwrap();
+        assert!(matches!(outcome, Ok(Err(Error::CaptureSilent))));
+    }
 }
