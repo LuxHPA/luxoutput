@@ -46,7 +46,7 @@ pub(super) struct Stream {
     /// Frames of `bytes` from `offset` the device has not taken yet.
     pending: u64,
     offset: u64,
-    /// Frames written since the start or the last flush.
+    /// Frames written since the start or the last flush, over the recoveries.
     submitted: u64,
     /// Frames of `submitted` and `pending` up to the last one of content, before the silence.
     content: u64,
@@ -86,18 +86,9 @@ impl Stream {
             xrun_summary: None,
         })
     }
-    /// Counts the frames written from zero again: the position is unknown until the device
-    /// has presented one of them.
-    fn restart(&mut self) {
-        // The frames of `pending` are still to write
-        self.content = self.content.saturating_sub(self.submitted);
-        self.submitted = 0;
-        if let Some(reader) = self.reader.as_mut() {
-            reader.restart();
-            reader.publish(Position::default());
-        }
-    }
-    fn recover(&mut self, code: i32) -> Result<(), Error> {
+    /// Prepares the PCM again after an XRUN or a suspend. The frames written stay in the count: the
+    /// device has played them, and the delay covers those written from here on.
+    pub(super) fn recover(&mut self, code: i32) -> Result<(), Error> {
         let busy = |e: i32| [-libc::EAGAIN, -libc::EINTR].contains(&e);
         if busy(code) {
             return Ok(());
@@ -142,7 +133,7 @@ impl Stream {
             "SUSPEND"
         };
         match self.device.pcm.prepare() {
-            Ok(()) => self.restart(),
+            Ok(()) => (),
             Err(e) if e == -libc::ENODEV => return Err(Error::Native(e)),
             Err(e) => log_error!("{cause} recover failed: {}", sys::strerror(e)),
         }
@@ -289,16 +280,18 @@ impl Sink for Stream {
         // go.
         if let Some(reader) = self.reader.as_mut() {
             reader.flush();
+            // Unknown until the device has presented a frame written from here on
+            reader.publish(Position::default());
         }
         self.pending = 0;
-        self.restart();
+        self.submitted = 0;
         self.content = 0;
         Ok(())
     }
     fn drained(&mut self) -> Result<bool, Failure> {
         // The close drops what the device still holds: only the silence after the content may
         // go. Without a delay the content of a running PCM is still to play, and a PCM that ran
-        // dry restarts the count at its next turn.
+        // dry has one again at its next turn.
         self.drained = self.reader.as_ref().is_none_or(|r| r.available() == 0)
             && (self.content == 0
                 || self

@@ -142,12 +142,12 @@ pub(crate) fn open(config: &Config, request: Request) -> Result<Box<dyn Sink>, F
 #[cfg(test)]
 #[allow(unsafe_code)]
 mod tests {
-    use super::open;
+    use super::{device, open, stream};
     use crate::{
         format::{Access, PcmFormat, Representation},
         stream::{
             AlsaBuffer, AlsaIo, AlsaPeriod, Backend, Command, Config, Opened, Output, Reply,
-            Request, VolumeMode, status,
+            Request, Shared, Sink, VolumeMode, status,
         },
     };
     use std::time::{Duration, Instant};
@@ -229,6 +229,28 @@ mod tests {
             let reopened = opened("null", io);
             assert_opened(reopened.opened());
             reopened.close();
+        }
+    }
+
+    #[test]
+    fn the_position_goes_on_from_the_same_count_after_a_recovery() {
+        let config = config("null", AlsaIo::Rw);
+        for code in [-libc::EPIPE, -libc::ESTRPIPE] {
+            let device = device::Device::open(&config, request().rate, None, None).unwrap();
+            let mut stream = stream::Stream::new(device, &config).unwrap();
+            let shared = Shared::new(stream.opened().representation, 64).unwrap();
+            stream.start(shared.clone()).unwrap();
+            stream.turn().unwrap();
+            let before = shared.status().position.presented.unwrap();
+            assert!(before > 0);
+
+            stream.recover(code).unwrap();
+            assert_eq!(shared.status().position.presented, Some(before));
+            stream.turn().unwrap();
+            assert!(shared.status().position.presented.unwrap() > before);
+
+            stream.flush().unwrap();
+            assert_eq!(shared.status().position.presented, None);
         }
     }
 
