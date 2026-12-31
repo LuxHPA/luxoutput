@@ -5,6 +5,7 @@
 //! clocks report and its quirks.
 
 use std::fmt;
+use std::time::Duration;
 
 use luxoutput_pack::{DsdWord, WireFormat};
 
@@ -188,11 +189,24 @@ pub(crate) fn interval_shift(high_speed: bool, interval: u8) -> u32 {
     }
 }
 
-/// Most frames a packet of the alternate setting holds; a device that
-/// wants the length of each packet in front of it leaves 4 bytes less.
-pub(crate) fn max_frames(alt: &StreamingAlt, quirks: &Quirks) -> u32 {
+/// Time from a packet to the next when they go every 2^`shift` bus
+/// intervals: microframes of 125 µs at high speed, frames of 1 ms
+/// otherwise.
+pub fn packet_interval(high_speed: bool, shift: u32) -> Duration {
+    Duration::from_micros(if high_speed { 125 } else { 1000 } << shift)
+}
+
+/// Packets in a second when they go every 2^`shift` bus intervals.
+pub(crate) fn packets_per_second(high_speed: bool, shift: u32) -> u32 {
+    1_000_000 / packet_interval(high_speed, shift).as_micros() as u32
+}
+
+/// Most frames of `frame_bytes` on the wire a packet of the alternate
+/// setting holds; a device that wants the length of each packet in front
+/// of it leaves 4 bytes less.
+pub(crate) fn max_frames(alt: &StreamingAlt, frame_bytes: usize, quirks: &Quirks) -> u32 {
     let header = if quirks.tx_length() { 4 } else { 0 };
-    (alt.max_payload.saturating_sub(header) / alt.frame_bytes().max(1)) as u32
+    (alt.max_payload.saturating_sub(header) / frame_bytes.max(1)) as u32
 }
 
 impl Capabilities {

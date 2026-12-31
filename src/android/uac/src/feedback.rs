@@ -7,6 +7,7 @@
 //! Rates are kept in Q16.16 frames per bus interval: per microframe (125 µs)
 //! at high speed and above, per frame (1 ms) at full speed.
 
+use crate::caps::packets_per_second;
 use crate::quirks::FeedbackFix;
 
 /// Nominal rate in Q16.16 frames per bus interval, as Linux computes it
@@ -18,8 +19,7 @@ pub fn nominal_q16(rate: u32, high_speed: bool) -> u32 {
 
 /// Converts a Q16.16 rate per bus interval to frames per second.
 pub fn q16_to_hz(value: f64, high_speed: bool) -> f64 {
-    let intervals_per_second = if high_speed { 8000.0 } else { 1000.0 };
-    value * intervals_per_second / 65536.0
+    value * f64::from(packets_per_second(high_speed, 0)) / 65536.0
 }
 
 /// Feedback state: the rate in use, how the device encodes its feedback and

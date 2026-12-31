@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A USB Audio 2.0 DAC for the tests, which answers the ioctls in place of the kernel: the
-//! E1DA 9039S of the fixtures, whose controls hold what is written to them, and whose capture
-//! endpoints complete their packets without data.
+//! E1DA 9039S of the fixtures, whose controls hold what is written to them, which takes every
+//! packet of audio, and whose input endpoints complete their packets without data.
 
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
@@ -15,7 +15,12 @@ use std::time::Duration;
 use rustix::io::Errno;
 use rustix::ioctl::Opcode;
 
-use super::{CONTROL, CtrlTransfer, REAP_URB, REAP_URB_NDELAY, SUBMIT_URB, UrbHeader, UsbFs};
+use super::{
+    CONTROL, CtrlTransfer, IsoUrb, REAP_URB, REAP_URB_NDELAY, SET_INTERFACE, SUBMIT_URB,
+    SetInterface, URB_TYPE_ISO, UsbFs,
+};
+use crate::BusSpeed;
+use crate::device::UacDevice;
 
 /// The CUR and RANGE requests of USB Audio 2.0.
 const CUR: u8 = 1;
@@ -30,6 +35,14 @@ pub(crate) struct State {
     pub(crate) writes: Vec<Written>,
     /// The control, by entity, selector and channel, whose reads fail once it is written.
     pub(crate) unreadable_once_written: Option<(u8, u8, u8)>,
+    /// The control whose value stays as it is, whatever is written to it.
+    pub(crate) stuck: Option<(u8, u8, u8)>,
+    /// Every alternate setting selected, in order, with its interface.
+    pub(crate) selected: Vec<(u8, u8)>,
+    /// The audio sent to the DAC.
+    pub(crate) sent: Vec<u8>,
+    /// The DAC is gone from the bus.
+    pub(crate) unplugged: bool,
     /// The addresses of the URBs in flight.
     urbs: VecDeque<usize>,
 }
@@ -108,9 +121,44 @@ impl FakeDac {
         }
     }
 
+    /// The driver on the DAC.
+    pub(crate) fn open(&self) -> UacDevice {
+        UacDevice::connect(Arc::new(self.plug()), BusSpeed::Automatic, false).unwrap()
+    }
+
     /// Answers an ioctl of [`UsbFs::call`].
     pub(super) fn call(&self, opcode: Opcode, arg: *mut c_void) -> io::Result<i32> {
+        let unplugged = self.state().unplugged;
         match opcode {
+            REAP_URB => {
+                std::thread::sleep(Duration::from_millis(1));
+                let (urb, status) = match (self.state().urbs.pop_front(), unplugged) {
+                    (Some(urb), false) => (urb as *mut IsoUrb, 0),
+                    (Some(urb), true) => (urb as *mut IsoUrb, -Errno::SHUTDOWN.raw_os_error()),
+                    (None, false) => return Err(Errno::AGAIN.into()),
+                    (None, true) => return Err(Errno::NODEV.into()),
+                };
+                // SAFETY: a URB submitted and not reaped yet, and the pointer the opcode fills.
+                unsafe {
+                    (*urb).header.status = status;
+                    if (*urb).header.endpoint & 0x80 == 0 {
+                        for packet in &mut (*urb).packets {
+                            packet.actual_length = packet.length;
+                        }
+                    }
+                    *arg.cast::<*mut c_void>() = urb.cast();
+                }
+                Ok(0)
+            }
+            REAP_URB_NDELAY => Err(Errno::AGAIN.into()),
+            _ if unplugged => Err(Errno::NODEV.into()),
+            SET_INTERFACE => {
+                // SAFETY: the argument of the opcode.
+                let request = unsafe { &*arg.cast::<SetInterface>() };
+                let selected = (request.interface as u8, request.alt_setting as u8);
+                self.state().selected.push(selected);
+                Ok(0)
+            }
             CONTROL => {
                 // SAFETY: the argument of the opcode, whose data holds `length` bytes.
                 let (transfer, data) = unsafe {
@@ -122,20 +170,19 @@ impl FakeDac {
                 self.control(transfer, data)
             }
             SUBMIT_URB => {
-                self.state().urbs.push_back(arg as usize);
-                Ok(0)
-            }
-            REAP_URB => {
-                std::thread::sleep(Duration::from_millis(1));
-                let urb = self.state().urbs.pop_front().ok_or(Errno::AGAIN)?;
-                // SAFETY: a URB submitted and not reaped yet, and the pointer the opcode fills.
+                let state = &mut *self.state();
+                // SAFETY: a URB of the engine, whose buffer holds `buffer_length` bytes.
                 unsafe {
-                    (*(urb as *mut UrbHeader)).status = 0;
-                    *arg.cast::<*mut c_void>() = urb as *mut c_void;
+                    let header = &(*arg.cast::<IsoUrb>()).header;
+                    if header.urb_type == URB_TYPE_ISO && header.endpoint & 0x80 == 0 {
+                        let length = header.buffer_length as usize;
+                        let audio = std::slice::from_raw_parts(header.buffer.cast(), length);
+                        state.sent.extend_from_slice(audio);
+                    }
                 }
+                state.urbs.push_back(arg as usize);
                 Ok(0)
             }
-            REAP_URB_NDELAY => Err(Errno::AGAIN.into()),
             _ => Ok(0),
         }
     }
@@ -146,7 +193,9 @@ impl FakeDac {
         let [selector, channel] = transfer.value.to_be_bytes();
         let control = (transfer.index.to_be_bytes()[0], selector, channel);
         if transfer.request_type & 0x80 == 0 {
-            state.values.insert(address, data.to_vec());
+            if state.stuck != Some(control) {
+                state.values.insert(address, data.to_vec());
+            }
             state.writes.push(Written {
                 control,
                 value: data.to_vec(),

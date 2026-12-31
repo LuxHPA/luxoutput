@@ -117,7 +117,7 @@ impl UacDevice {
 
     /// Opens the device on `usb`; with `retry`, a device that asks for it is
     /// opened once more when its interfaces or controls fail.
-    fn connect(usb: Arc<UsbFs>, bus_speed: BusSpeed, retry: bool) -> Result<Self> {
+    pub(crate) fn connect(usb: Arc<UsbFs>, bus_speed: BusSpeed, retry: bool) -> Result<Self> {
         let raw = usb
             .read_descriptors()
             .map_err(|error| Error::io("read descriptors", error))?;
@@ -897,10 +897,8 @@ impl UacDevice {
             },
             _ => FeedbackMode::None,
         };
-        let urb_duration = Duration::from_micros(
-            (if self.high_speed { 125 } else { 1000 } << plan.interval_shift)
-                * plan.urb_packets as u64,
-        );
+        let urb_duration =
+            caps::packet_interval(self.high_speed, plan.interval_shift) * plan.urb_packets as u32;
         let confirmation = Confirmation {
             format,
             wire,
@@ -985,7 +983,7 @@ impl UacDevice {
         let shift = |interval: u8| caps::interval_shift(self.high_speed, interval);
         let frame_bytes = wire.frame_bytes(alt.channels as usize);
         let interval_shift = shift(alt.interval);
-        let max_frames = caps::max_frames(alt, &self.quirks);
+        let max_frames = caps::max_frames(alt, frame_bytes, &self.quirks);
         // As Linux (`data_ep_set_params`): the feedback may raise the rate by
         // half, as far as the packets hold it.
         let nominal = nominal_q16(clock_rate, self.high_speed);
@@ -1002,11 +1000,10 @@ impl UacDevice {
         // URBs of implicit feedback as long as the OUT URBs, so that each
         // tells the sizes of one, and the feedback URBs at least as long.
         let packets = |shift: u32, time: Duration| {
-            let interval = Duration::from_micros(if self.high_speed { 125 } else { 1000 } << shift);
+            let interval = caps::packet_interval(self.high_speed, shift);
             (time.as_micros() / interval.as_micros()).clamp(1, MAX_ISO_PACKETS as u128) as usize
         };
-        let interval =
-            Duration::from_micros((if self.high_speed { 125 } else { 1000 }) << interval_shift);
+        let interval = caps::packet_interval(self.high_speed, interval_shift);
         let buffer = config.buffer.duration(clock_rate);
         let urbs_of = |urb_packets: usize| {
             buffer
@@ -1153,7 +1150,11 @@ fn log_lines(text: &impl std::fmt::Display) {
 
 #[cfg(test)]
 mod tests {
+    use luxoutput_pack::DsdWord;
+
     use super::*;
+    use crate::stream::Fill;
+    use crate::usbfs::fake::FakeDac;
 
     #[test]
     fn e1da_is_assumed_high_speed() {
@@ -1163,5 +1164,138 @@ mod tests {
         let function =
             AudioFunction::parse(&descriptors.configurations[0], false, &quirks).unwrap();
         assert!(assumed_high_speed(&descriptors, &function));
+    }
+
+    /// Fills each URB of a stream with a function.
+    struct Script<F>(F);
+
+    impl<F: FnMut(&mut [u8]) -> Fill + Send> Source for Script<F> {
+        fn fill(&mut self, out: &mut [u8]) -> Fill {
+            (self.0)(out)
+        }
+    }
+
+    /// A source of `urbs` whole URBs of `sample`.
+    fn repeated(sample: u8, urbs: usize) -> Box<dyn Source> {
+        let mut left = urbs;
+        Box::new(Script(move |out: &mut [u8]| {
+            if left == 0 {
+                return Fill::End(0);
+            }
+            left -= 1;
+            out.fill(sample);
+            Fill::Data(out.len())
+        }))
+    }
+
+    const PCM: Format = Format::Pcm {
+        rate: 96_000,
+        bits: 24,
+    };
+
+    #[test]
+    fn a_late_source_plays_silence_that_counts_as_an_underrun() {
+        let dac = FakeDac::e1da();
+        let mut turn = 0;
+        let source = Script(move |out: &mut [u8]| {
+            turn += 1;
+            let half = out.len() / 2;
+            out.fill(0x11);
+            match turn {
+                2 => Fill::Data(half),
+                4 => Fill::End(half),
+                _ => Fill::Data(out.len()),
+            }
+        });
+        let stream = dac
+            .open()
+            .start(PCM, 2, StreamConfig::default(), Box::new(source), None)
+            .unwrap();
+        let report = stream.wait().unwrap();
+        let sent = std::mem::take(&mut dac.state().sent);
+        let half = sent.len() / 8;
+        let played: Vec<bool> = sent
+            .chunks(half)
+            .map(|audio| {
+                assert!(audio.iter().all(|byte| *byte == audio[0]));
+                audio[0] == 0x11
+            })
+            .collect();
+        assert_eq!(
+            played,
+            [true, true, true, false, true, true, true, false],
+            "the audio goes on after the gap"
+        );
+        assert_eq!(report.frames, (6 * half / 6) as u64);
+        // The silence after the end of the audio is none.
+        assert_eq!(report.underrun_frames, (half / 6) as u64);
+        assert_eq!((report.packet_errors, report.short_packets), (0, 0));
+    }
+
+    #[test]
+    fn a_format_change_moves_the_clock_and_the_alternate_setting() {
+        let dac = FakeDac::e1da();
+        let device = dac.open();
+        dac.state().selected.clear();
+        let dsd = Format::Dsd { rate: 11_289_600 };
+        for (format, sample, alt_setting, clock) in
+            [(PCM, 0x11, 2, 96_000u32), (dsd, 0x96, 4, 352_800)]
+        {
+            let stream = device
+                .start(
+                    format,
+                    2,
+                    StreamConfig::default(),
+                    repeated(sample, 3),
+                    None,
+                )
+                .unwrap();
+            stream.wait().unwrap();
+            let state = &mut *dac.state();
+            assert_eq!(
+                std::mem::take(&mut state.selected),
+                [(1, alt_setting), (1, 0)]
+            );
+            assert_eq!(state.held((5, 1, 0)), clock.to_le_bytes());
+            let sent = std::mem::take(&mut state.sent);
+            assert!(!sent.is_empty() && sent.iter().all(|byte| *byte == sample));
+        }
+    }
+
+    #[test]
+    fn a_dac_unplugged_while_it_plays_ends_the_stream_as_lost() {
+        let dac = FakeDac::e1da();
+        let device = dac.open();
+        let stream = device
+            .start(
+                PCM,
+                2,
+                StreamConfig::default(),
+                repeated(0x11, usize::MAX),
+                None,
+            )
+            .unwrap();
+        assert!(!stream.is_finished());
+        dac.state().unplugged = true;
+        assert!(matches!(stream.wait(), Err(Error::DeviceLost)));
+        assert!(matches!(
+            device.start(PCM, 2, StreamConfig::default(), repeated(0x11, 1), None),
+            Err(Error::DeviceLost)
+        ));
+    }
+
+    #[test]
+    fn a_dsd_word_wider_than_the_subslot_stays_within_the_packets() {
+        let device = FakeDac::e1da().open();
+        let mut alt = device.function.alts[0].clone();
+        alt.subslot = 3;
+        let wire = WireFormat::Dsd {
+            word: DsdWord::U32Be,
+            bit_reversed: false,
+        };
+        let plan = device
+            .plan(&alt, wire, 352_800, None, &StreamConfig::default())
+            .unwrap();
+        assert!(plan.max_frames as usize * plan.frame_bytes <= alt.max_payload);
     }
 }

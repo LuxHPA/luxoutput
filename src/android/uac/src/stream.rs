@@ -20,7 +20,7 @@ use std::time::{Duration, Instant};
 use log::{debug, info, warn};
 use luxoutput_pack::WireFormat;
 
-use crate::caps::Format;
+use crate::caps::{Format, packet_interval, packets_per_second};
 use crate::control::{Controls, UAC2_EP_DATA_OVERRUN, UAC2_EP_DATA_UNDERRUN};
 use crate::error::{Error, Result};
 use crate::feedback::{Feedback, PacketSizer, q16_to_hz};
@@ -652,10 +652,8 @@ impl Engine {
         stop: Arc<AtomicBool>,
         stats: Arc<Stats>,
     ) -> Self {
-        let interval =
-            Duration::from_micros(if plan.high_speed { 125 } else { 1000 } << plan.interval_shift);
         let out_packets = plan.urb_packets.clamp(1, MAX_ISO_PACKETS);
-        let urb_time = interval * out_packets as u32;
+        let urb_time = packet_interval(plan.high_speed, plan.interval_shift) * out_packets as u32;
         let out_urbs = plan.urbs;
         let mut slots = Vec::new();
         let prefix = if plan.length_prefix { 4 } else { 0 };
@@ -699,19 +697,20 @@ impl Engine {
         stats.feedback_min.store(u64::MAX, Ordering::Release);
         stats.min_headroom_us.store(i64::MAX, Ordering::Release);
         let batch = Vec::with_capacity(slots.len());
-        let packets_per_second = (if plan.high_speed { 8000 } else { 1000 }) >> plan.interval_shift;
         let sizer = PacketSizer::new(
             plan.interval_shift,
             plan.max_frames,
-            (plan.feedback.is_none() && plan.implicit.is_none())
-                .then_some((plan.rate, packets_per_second)),
+            (plan.feedback.is_none() && plan.implicit.is_none()).then(|| {
+                let packets = packets_per_second(plan.high_speed, plan.interval_shift);
+                (plan.rate, packets)
+            }),
         );
         let settle = match (plan.feedback, plan.implicit) {
             (Some(feedback), _) => {
-                (if plan.high_speed { 8000 } else { 1000 }) >> feedback.interval_shift
+                packets_per_second(plan.high_speed, feedback.interval_shift).into()
             }
             (None, Some(implicit)) => {
-                ((if plan.high_speed { 8000 } else { 1000 }) >> implicit.interval_shift)
+                u64::from(packets_per_second(plan.high_speed, implicit.interval_shift))
                     / in_packets as u64
             }
             (None, None) => 0,

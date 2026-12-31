@@ -512,17 +512,13 @@ impl UacDevice {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
-    use super::*;
-    use crate::BusSpeed;
     use crate::usbfs::fake::FakeDac;
 
     #[test]
     fn a_rate_that_cannot_be_read_back_plays_unconfirmed() {
         let dac = FakeDac::e1da();
         dac.state().unreadable_once_written = Some((5, 1, 0));
-        let device = UacDevice::connect(Arc::new(dac.plug()), BusSpeed::Automatic, false).unwrap();
+        let device = dac.open();
         let set = device
             .set_rate_v2(&device.function.alts[0], 96_000)
             .unwrap();

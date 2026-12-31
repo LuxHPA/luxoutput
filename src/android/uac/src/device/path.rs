@@ -777,10 +777,7 @@ impl UacDevice {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
-    use crate::BusSpeed;
     use crate::usbfs::fake::{FakeDac, Written};
 
     /// The volumes of the feature unit of the DAC: the master channel, which is the hardware
@@ -788,10 +785,6 @@ mod tests {
     const MASTER: (u8, u8, u8) = (3, 2, 0);
     const LEFT: (u8, u8, u8) = (3, 2, 1);
     const RIGHT: (u8, u8, u8) = (3, 2, 2);
-
-    fn open(dac: &FakeDac) -> UacDevice {
-        UacDevice::connect(Arc::new(dac.plug()), BusSpeed::Automatic, false).unwrap()
-    }
 
     /// The volumes `dac` was asked to take, in order, in 1/256 dB.
     fn volumes(dac: &FakeDac) -> Vec<((u8, u8, u8), i16)> {
@@ -807,7 +800,7 @@ mod tests {
         for channel in [LEFT, RIGHT] {
             dac.state().hold(channel, &(-20i16 * 256).to_le_bytes());
         }
-        let report = open(&dac).open_path(Some(-60.0), None, false).unwrap();
+        let report = dac.open().open_path(Some(-60.0), None, false).unwrap();
         assert_eq!(report.volume_db, Some(-60.0));
         assert_eq!(report.active, Vec::<String>::new());
         assert_eq!(
@@ -826,7 +819,7 @@ mod tests {
         let dac = FakeDac::e1da();
         dac.state().hold(MASTER, &(-50i16 * 256).to_le_bytes());
         dac.state().hold(LEFT, &(-20i16 * 256).to_le_bytes());
-        let device = open(&dac);
+        let device = dac.open();
         let report = device.open_path(Some(-60.0), None, false).unwrap();
         dac.state().writes.clear();
         device.restore_path(&report).unwrap();
@@ -841,8 +834,39 @@ mod tests {
         let dac = FakeDac::e1da();
         dac.state().volume_range(LEFT, 3 * 256, 12 * 256, 256);
         dac.state().hold(LEFT, &(6i16 * 256).to_le_bytes());
-        open(&dac).open_path(Some(-60.0), None, false).unwrap();
+        dac.open().open_path(Some(-60.0), None, false).unwrap();
         assert_eq!(dac.state().held(LEFT), (3i16 * 256).to_le_bytes());
+    }
+
+    #[test]
+    fn nothing_rises_unless_the_hardware_volume_is_at_its_minimum() {
+        let dac = FakeDac::e1da();
+        dac.state().stuck = Some(MASTER);
+        dac.state().hold(LEFT, &(-20i16 * 256).to_le_bytes());
+        let report = dac.open().open_path(Some(-60.0), None, false).unwrap();
+        assert_eq!(dac.state().held(LEFT), (-20i16 * 256).to_le_bytes());
+        assert_eq!(report.active.len(), 1, "{:?}", report.active);
+    }
+
+    #[test]
+    fn without_a_hardware_volume_the_others_rise_only_over_attenuated_samples() {
+        for (samples_attenuated, left) in [(false, -20i16 * 256), (true, 0)] {
+            let dac = FakeDac::e1da();
+            dac.state().hold(LEFT, &(-20i16 * 256).to_le_bytes());
+            dac.open()
+                .open_path(None, None, samples_attenuated)
+                .unwrap();
+            assert_eq!(dac.state().held(LEFT), left.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn a_path_that_fails_goes_back_to_the_volume_found() {
+        let dac = FakeDac::e1da();
+        dac.state().hold(MASTER, &(-50i16 * 256).to_le_bytes());
+        dac.state().unreadable_once_written = Some(MASTER);
+        assert!(dac.open().open_path(Some(-60.0), None, false).is_err());
+        assert_eq!(dac.state().held(MASTER), (-50i16 * 256).to_le_bytes());
     }
 
     /// A volume in 1/256 dB over `min..=max` in steps of `res`.

@@ -47,7 +47,7 @@ pub use audio::{
     Access, AudioFunction, ChannelControls, Entity, FeatureControl, FeedbackEndpoint,
     InterruptEndpoint, LockDelay, ProcessingKind, StreamingAlt, UacVersion,
 };
-pub use caps::{Capabilities, Format, StreamFormat, dsd_multiple};
+pub use caps::{Capabilities, Format, StreamFormat, dsd_multiple, packet_interval};
 pub use control::{Subrange, parse_rate_ranges};
 pub use descriptor::{
     Configuration, Descriptors, DeviceDescriptor, Endpoint, Interface, SyncType, UsageType,
