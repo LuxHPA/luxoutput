@@ -28,7 +28,8 @@ use luxoutput_pack::{DsdWord, WireFormat};
 use luxoutput_uac::{
     Buffer, BusSpeed, Capabilities, Confirmation, Entity, FeedbackMode, Fill, Format, Packets,
     PathReport, Report, Source, StreamConfig, StreamFormat, SyncType, UacDevice, UacVersion,
-    UsageType, VolumeChange, VolumeControl, VolumeListener, dsd_multiple, parse_rate_ranges,
+    UsageType, VolumeChange, VolumeControl, VolumeListener, dsd_multiple, packet_interval,
+    parse_rate_ranges,
 };
 use serde::{Deserialize, Serialize};
 
@@ -663,13 +664,13 @@ fn stream_rates(stream: &StreamFormat) -> String {
 fn endpoints_section(device: &UacDevice) -> Section {
     let mut section = Section::new("Endpoints and feedback");
     let function = device.function();
-    let bus_interval_us = if device.high_speed() { 125 } else { 1000 };
     for alt in function.alts.iter().filter(|alt| alt.is_playback()) {
-        let period_us = if function.version == UacVersion::V1 && !device.high_speed() {
-            1000
+        let shift = if function.version == UacVersion::V1 && !device.high_speed() {
+            0
         } else {
-            bus_interval_us << (alt.interval.clamp(1, 16) - 1)
+            u32::from(alt.interval.clamp(1, 16)) - 1
         };
+        let period_us = packet_interval(device.high_speed(), shift).as_micros();
         let sync = match alt.sync_type {
             SyncType::Asynchronous => match &alt.feedback {
                 Some(feedback) => format!(
@@ -1150,14 +1151,15 @@ impl UsbStream {
     }
 
     /// The gaps of the stream: the DAC runs dry when the stream misses its
-    /// packets; the frames the player did not write reach the DAC as the
-    /// silence of the ring.
+    /// packets, and hears silence when the ring runs empty.
     fn gaps(&self) -> verify::Gaps {
         let report = self.report.as_ref();
         verify::Gaps {
             lost_packets: report.map_or(0, |report| report.packet_errors + report.short_packets),
-            underruns: report.map_or(0, |report| report.starved),
-            silence_frames: self.ring.as_ref().map_or(0, |ring| ring.status().silence),
+            ..verify::Gaps::underruns(
+                report.map_or(0, |report| report.starved),
+                self.ring.as_deref(),
+            )
         }
     }
 
@@ -1287,9 +1289,9 @@ impl UsbStream {
             facts.push((
                 "Underruns".to_owned(),
                 format!(
-                    "{} (the DAC ran dry), {} frames of silence where the ring was empty",
+                    "{} (the DAC ran dry), {} (the ring ran empty)",
                     report.starved,
-                    self.ring.as_ref().map_or(0, |ring| ring.status().silence)
+                    self.ring.as_ref().map_or(0, |ring| ring.status().underruns)
                 ),
             ));
             facts.push((

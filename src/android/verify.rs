@@ -13,6 +13,7 @@ use crate::android::platform::{
     PERFORMANCE_MODE_LOW_LATENCY, PORT_ROLE_SOURCE, TRACK_ERROR_INVALID_OPERATION,
     TRACK_STATE_INITIALIZED, TrackStatus,
 };
+use crate::stream::Shared;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Certainty {
@@ -59,17 +60,14 @@ pub(crate) struct Gaps {
     pub(crate) lost_packets: u64,
     /// Times the output ran dry and played silence.
     pub(crate) underruns: u64,
-    /// Frames of silence the source did not fill.
-    pub(crate) silence_frames: u64,
 }
 
 impl Gaps {
-    /// The gaps of an Android stream: its underruns and the silence the
-    /// driver played where the player had written nothing.
-    pub(crate) fn android(underruns: u64, silence_frames: u64) -> Self {
+    /// The underruns of a stream: `device` where the device ran dry, and
+    /// those of `ring`, which ran empty while the player played.
+    pub(crate) fn underruns(device: u64, ring: Option<&Shared>) -> Self {
         Self {
-            underruns,
-            silence_frames,
+            underruns: device + ring.map_or(0, |ring| ring.status().underruns),
             ..Self::default()
         }
     }
@@ -118,13 +116,6 @@ impl Evidence {
             self.reasons.push(format!(
                 "{} underruns: the output ran dry and played silence within the stream",
                 gaps.underruns
-            ));
-        }
-        if gaps.silence_frames > 0 {
-            counts.push(format!("{} frames of silence", gaps.silence_frames));
-            self.reasons.push(format!(
-                "{} frames of silence where the source did not fill the stream",
-                gaps.silence_frames
             ));
         }
         if counts.is_empty() {

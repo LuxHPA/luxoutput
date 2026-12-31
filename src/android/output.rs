@@ -1166,6 +1166,8 @@ mod tests {
     use super::{PathCertainty, android_device_name, usb_keys};
     use crate::android::platform::{AndroidDevice, UsbDevice};
     use crate::android::verify::{Certainty, Gaps};
+    use crate::format::{PcmFormat, Representation};
+    use crate::stream::{Reader, Shared};
 
     fn device(name: &str, product_id: u16, has_permission: bool) -> UsbDevice {
         UsbDevice {
@@ -1222,7 +1224,7 @@ mod tests {
 
     #[test]
     fn gaps_turn_only_a_bit_perfect_path_into_one_with_gaps() {
-        let underrun = Gaps::android(1, 0);
+        let underrun = Gaps::underruns(1, None);
         assert_eq!(
             underrun.certainty(Certainty::BitPerfectByAndroid),
             Certainty::BitExactWithGaps
@@ -1234,6 +1236,28 @@ mod tests {
         assert_eq!(
             Gaps::default().certainty(Certainty::BitPerfectGuaranteed),
             Certainty::BitPerfectGuaranteed
+        );
+    }
+
+    #[test]
+    fn the_silence_of_a_pause_is_no_gap_and_an_underrun_is_one() {
+        let shared = Shared::new(Representation::Pcm(PcmFormat::S32Le), 8).unwrap();
+        let mut reader = Reader::new(shared.clone());
+        let mut out = [0u8; 16];
+        shared.write(&[7; 8]);
+        reader.read(&mut out[..8]);
+        reader.silence(&mut out);
+        assert_eq!(Gaps::underruns(0, Some(&shared)), Gaps::default());
+        shared.set_playing(true);
+        shared.write(&[7; 8]);
+        reader.read(&mut out[..8]);
+        reader.silence(&mut out);
+        assert_eq!(
+            Gaps::underruns(2, Some(&shared)),
+            Gaps {
+                underruns: 3,
+                ..Gaps::default()
+            }
         );
     }
 

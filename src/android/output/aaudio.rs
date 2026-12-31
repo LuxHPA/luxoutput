@@ -686,11 +686,11 @@ impl AaudioStream {
         }
     }
 
-    /// The underruns of the stream and the silence the ring played.
+    /// The underruns of the stream and of the ring.
     fn gaps(&self) -> verify::Gaps {
-        verify::Gaps::android(
+        verify::Gaps::underruns(
             self.stream.get(self.api.xrun_count).max(0) as u64,
-            self.ring.as_ref().map_or(0, |ring| ring.status().silence),
+            self.ring.as_deref(),
         )
     }
 }

@@ -392,12 +392,9 @@ impl TrackStream {
         }
     }
 
-    /// The underruns of the track and the silence the ring played.
+    /// The underruns of the track and of the ring.
     fn gaps(&self, status: &TrackStatus) -> verify::Gaps {
-        verify::Gaps::android(
-            status.underruns.max(0) as u64,
-            self.ring.as_ref().map_or(0, |ring| ring.status().silence),
-        )
+        verify::Gaps::underruns(status.underruns.max(0) as u64, self.ring.as_deref())
     }
 }
 

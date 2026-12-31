@@ -609,12 +609,11 @@ impl OpenSlStream {
         }
     }
 
-    /// The underruns the routing proxy reports and the silence the ring
-    /// played.
+    /// The underruns the routing proxy reports and those of the ring.
     fn gaps(&self, status: Option<&TrackStatus>) -> verify::Gaps {
-        verify::Gaps::android(
+        verify::Gaps::underruns(
             status.map_or(0, |status| status.underruns.max(0) as u64),
-            self.ring.as_ref().map_or(0, |ring| ring.status().silence),
+            self.ring.as_deref(),
         )
     }
 
