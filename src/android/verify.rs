@@ -57,11 +57,11 @@ pub(crate) struct Gaps {
 }
 
 impl Gaps {
-    /// The underruns of a stream: `device` where the device ran dry, and
-    /// those of `ring`, which ran empty while the player played.
-    pub(crate) fn underruns(device: u64, ring: Option<&Shared>) -> Self {
+    /// The underruns of a stream that plays from `ring`, none before it
+    /// starts.
+    pub(crate) fn underruns(ring: Option<&Shared>) -> Self {
         Self {
-            underruns: device + ring.map_or(0, |ring| ring.status().underruns),
+            underruns: ring.map_or(0, |ring| ring.status().underruns),
             ..Self::default()
         }
     }

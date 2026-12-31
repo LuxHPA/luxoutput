@@ -201,7 +201,8 @@ typedef struct lux_state {
     uint64_t time_ns;        /* when presented was taken, on lux_now_ns */
     uint64_t silence;        /* frames of silence the library wrote because the ring was empty */
     uint64_t silence_presented; /* frames of that silence among the presented ones */
-    uint64_t underruns;      /* times the ring ran empty while the output was playing */
+    uint64_t underruns;      /* times the ring ran empty while the output was playing, and on
+                              * Android the device ran dry */
     double latency_seconds;  /* CoreAudio: output latency in seconds, valid when latency_known */
     int32_t lost;            /* LUX_OK, or the LUX_ERR_* code that lost the output: LUX_ERR_LOST
                               * when a reopen can recover it */

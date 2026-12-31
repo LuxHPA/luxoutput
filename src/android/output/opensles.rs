@@ -609,14 +609,6 @@ impl OpenSlStream {
         }
     }
 
-    /// The underruns the routing proxy reports and those of the ring.
-    fn gaps(&self, status: Option<&TrackStatus>) -> verify::Gaps {
-        verify::Gaps::underruns(
-            status.map_or(0, |status| status.underruns.max(0) as u64),
-            self.ring.as_deref(),
-        )
-    }
-
     fn refresh_status(&self) -> Option<TrackStatus> {
         let proxy = self.player.proxy?;
         // The status is read at every refresh: only a change of its outcome goes to the log.
@@ -683,6 +675,13 @@ impl Stream for OpenSlStream {
         }
     }
 
+    /// Those the routing proxy reports, none without it.
+    fn underruns(&self) -> u64 {
+        lock(&self.status)
+            .as_ref()
+            .map_or(0, |status| status.underruns.max(0) as u64)
+    }
+
     fn granted(&self) -> Granted {
         let status = lock(&self.status).clone();
         let mut facts = vec![
@@ -697,7 +696,7 @@ impl Stream for OpenSlStream {
                 "preferred device set on the routing proxy".to_owned(),
             ),
         ];
-        let gaps = self.gaps(status.as_ref());
+        let gaps = verify::Gaps::underruns(self.ring.as_deref());
         match status {
             Some(status) => {
                 facts.push((
@@ -729,7 +728,7 @@ impl Stream for OpenSlStream {
     }
 
     fn certainty(&mut self) -> Certainty {
-        let gaps = self.gaps(lock(&self.status).as_ref());
+        let gaps = verify::Gaps::underruns(self.ring.as_deref());
         // The path is decided again once the routes are read while playing.
         let routes_read = self.route.is_some();
         let mut path = std::mem::take(&mut self.path_certainty);

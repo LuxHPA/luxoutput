@@ -1156,10 +1156,7 @@ impl UsbStream {
         let report = self.report.as_ref();
         verify::Gaps {
             lost_packets: report.map_or(0, |report| report.packet_errors + report.short_packets),
-            ..verify::Gaps::underruns(
-                report.map_or(0, |report| report.starved),
-                self.ring.as_deref(),
-            )
+            ..verify::Gaps::underruns(self.ring.as_deref())
         }
     }
 
@@ -1286,14 +1283,16 @@ impl UsbStream {
                     format!("lowest {margin:.1} ms of audio ahead of the DAC")
                 },
             ));
-            facts.push((
-                "Underruns".to_owned(),
-                format!(
-                    "{} (the DAC ran dry), {} (the ring ran empty)",
-                    report.starved,
-                    self.ring.as_ref().map_or(0, |ring| ring.status().underruns)
-                ),
-            ));
+            if let Some(status) = self.ring.as_ref().map(|ring| ring.status()) {
+                facts.push((
+                    "Underruns".to_owned(),
+                    format!(
+                        "{} (the DAC ran dry), {} (the ring ran empty)",
+                        status.device_underruns,
+                        status.underruns - status.device_underruns
+                    ),
+                ));
+            }
             facts.push((
                 "Lost packets".to_owned(),
                 format!(
@@ -1446,6 +1445,10 @@ impl Stream for UsbStream {
             failure,
             hardware_volume: self.volume.clone(),
         }
+    }
+
+    fn underruns(&self) -> u64 {
+        self.report.as_ref().map_or(0, |report| report.starved)
     }
 
     fn granted(&self) -> Granted {

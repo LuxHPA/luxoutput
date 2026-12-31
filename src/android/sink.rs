@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::android::output::usb::HardwareVolume;
-use crate::android::output::{Driver, Granted, StreamPoll};
+use crate::android::output::{Driver, Granted, Stream, StreamPoll};
 use crate::android::verify::Certainty;
 use crate::android::{LiveFormat, LiveTarget, lock, volume};
 use crate::format::{
@@ -190,7 +190,7 @@ pub(crate) struct AndroidSink {
     drives_volume: bool,
     /// A USB DAC plays a test file.
     test_file: bool,
-    driver: Option<Box<dyn crate::android::output::Stream>>,
+    driver: Option<Box<dyn Stream>>,
     shared: Option<Arc<Shared>>,
     /// The audio side, until the driver starts with it.
     feed: Option<Feed>,
@@ -356,6 +356,7 @@ impl AndroidSink {
         if self.polled_at.is_none_or(|at| at.elapsed() >= POLL_PERIOD) {
             self.polled_at = Some(Instant::now());
             self.poll = driver.poll();
+            count_underruns(driver.as_ref(), self.shared.as_deref());
             *lock(&self.progress.played) = Some((self.poll.frames_played, now_ns()));
             if self.certainty != Some(driver.certainty()) {
                 let granted = driver.granted();
@@ -571,15 +572,133 @@ impl Sink for AndroidSink {
     }
 }
 
+/// Counts the times the device of `driver` ran dry with those `ring` ran empty.
+fn count_underruns(driver: &dyn Stream, ring: Option<&Shared>) {
+    if let Some(ring) = ring {
+        ring.device_ran_dry(driver.underruns());
+    }
+}
+
 impl Drop for AndroidSink {
     fn drop(&mut self) {
         if let Some(mut driver) = self.driver.take() {
             driver.stop();
+            count_underruns(driver.as_ref(), self.shared.as_deref());
             log::info!(
                 "{} closed: verification: {}",
                 self.target.output.driver.name(),
                 driver.granted().evidence
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AndroidSink, Feed, LiveFormat, LiveTarget, POLL_PERIOD};
+    use crate::android::Device;
+    use crate::android::format::SampleFormat;
+    use crate::android::output::builtin_dac::tests::{no_policy, system};
+    use crate::android::output::{Catalog, Granted, Stream, StreamPoll};
+    use crate::android::platform::UsbDevice;
+    use crate::android::verify::Certainty;
+    use crate::format::{Access, PcmFormat, Representation};
+    use crate::stream::{
+        AlsaBuffer, AlsaIo, AlsaPeriod, Backend, Config, Reader, Shared, Sink, VolumeMode,
+    };
+
+    /// A driver whose device reports, at each poll, the next of the counts
+    /// it is given.
+    struct Dry {
+        counts: Vec<u64>,
+        polls: usize,
+    }
+    impl Stream for Dry {
+        fn start(&mut self, _: Feed) -> Result<(), String> {
+            Ok(())
+        }
+        fn poll(&mut self) -> StreamPoll {
+            self.polls += 1;
+            StreamPoll::default()
+        }
+        fn underruns(&self) -> u64 {
+            self.counts[self.polls - 1]
+        }
+        fn granted(&self) -> Granted {
+            Granted {
+                facts: Vec::new(),
+                evidence: crate::android::verify::mixed_track(),
+            }
+        }
+        fn certainty(&mut self) -> Certainty {
+            Certainty::MixedOrResampledPossible
+        }
+        fn stop(&mut self) {}
+    }
+
+    #[test]
+    fn the_status_counts_the_underruns_of_the_ring_and_of_the_device() {
+        let device = UsbDevice {
+            name: "/dev/bus/usb/001/002".to_owned(),
+            vendor_id: 0x0c60,
+            product_id: 1,
+            manufacturer: None,
+            product: None,
+            version: None,
+            audio_interfaces: 1,
+            has_permission: true,
+        };
+        let mut devices = crate::android::platform::Devices::default();
+        devices.usb.push(device.clone());
+        let catalog = Catalog::new(system("", "", 34), devices, no_policy());
+        let config = Config {
+            backend: Backend::AndroidUsb,
+            device: None,
+            access: Access::Exclusive,
+            volume: VolumeMode::Fixed,
+            pcm: None,
+            dsd: None,
+            priority: 0,
+            alsa_buffer: AlsaBuffer::Milliseconds(40),
+            alsa_period: AlsaPeriod::Count(4),
+            alsa_io: AlsaIo::Auto,
+            alsa_double_open: false,
+            alsa_pcm_bridge: false,
+            mixer: None,
+            oss_buffer_ms: 40,
+            latency: None,
+            android_test_file: false,
+        };
+        let representation = Representation::Pcm(PcmFormat::S32Le);
+        let mut sink = AndroidSink::new(
+            &config,
+            LiveTarget {
+                output: catalog.outputs[0].clone(),
+                device: Device::Usb(device),
+            },
+            48_000,
+            LiveFormat::Android(SampleFormat::I32),
+            representation,
+            8,
+            None,
+        );
+        let shared = Shared::new(representation, 8).unwrap();
+        let mut reader = Reader::new(shared.clone());
+        let mut out = [0u8; 8];
+        shared.set_playing(true);
+        shared.write(&[7; 8]);
+        reader.read(&mut out);
+        reader.silence(&mut out);
+        sink.shared = Some(shared.clone());
+        sink.driver = Some(Box::new(Dry {
+            counts: vec![2, 0, 3],
+            polls: 0,
+        }));
+        sink.started = true;
+        for total in [3, 3, 4] {
+            sink.turn().unwrap();
+            assert_eq!(shared.status().underruns, total);
+            std::thread::sleep(POLL_PERIOD);
         }
     }
 }

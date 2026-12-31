@@ -391,11 +391,6 @@ impl TrackStream {
             None => verify::mixed_track(),
         }
     }
-
-    /// The underruns of the track and of the ring.
-    fn gaps(&self, status: &TrackStatus) -> verify::Gaps {
-        verify::Gaps::underruns(status.underruns.max(0) as u64, self.ring.as_deref())
-    }
 }
 
 impl Stream for TrackStream {
@@ -447,6 +442,10 @@ impl Stream for TrackStream {
         }
         poll.frames_played = self.max_head;
         poll
+    }
+
+    fn underruns(&self) -> u64 {
+        lock(&self.status).underruns.max(0) as u64
     }
 
     fn granted(&self) -> Granted {
@@ -530,7 +529,7 @@ impl Stream for TrackStream {
         }
         let evidence = self
             .path_evidence(&status, &route)
-            .with_gaps(self.gaps(&status));
+            .with_gaps(verify::Gaps::underruns(self.ring.as_deref()));
         Granted { facts, evidence }
     }
 
@@ -550,7 +549,7 @@ impl Stream for TrackStream {
             self.path_evidence(&status, &lock(&self.route)).certainty
         });
         self.path_certainty = path;
-        self.gaps(&status).certainty(certainty)
+        verify::Gaps::underruns(self.ring.as_deref()).certainty(certainty)
     }
 
     fn stop(&mut self) {

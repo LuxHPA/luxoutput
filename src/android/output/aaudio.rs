@@ -685,14 +685,6 @@ impl AaudioStream {
             music_volume_max: self.music_volume.1,
         }
     }
-
-    /// The underruns of the stream and of the ring.
-    fn gaps(&self) -> verify::Gaps {
-        verify::Gaps::underruns(
-            self.stream.get(self.api.xrun_count).max(0) as u64,
-            self.ring.as_deref(),
-        )
-    }
 }
 
 impl Stream for AaudioStream {
@@ -732,6 +724,10 @@ impl Stream for AaudioStream {
             device_lost: disconnected,
             hardware_volume: None,
         }
+    }
+
+    fn underruns(&self) -> u64 {
+        self.stream.get(self.api.xrun_count).max(0) as u64
     }
 
     fn granted(&self) -> Granted {
@@ -799,8 +795,8 @@ impl Stream for AaudioStream {
                 format!("{} of {}", grant.music_volume, grant.music_volume_max),
             ),
         ]);
-        let evidence =
-            verify::aaudio(&grant, self.source_rate, self.source_bits).with_gaps(self.gaps());
+        let evidence = verify::aaudio(&grant, self.source_rate, self.source_bits)
+            .with_gaps(verify::Gaps::underruns(self.ring.as_deref()));
         Granted { facts, evidence }
     }
 
@@ -810,7 +806,7 @@ impl Stream for AaudioStream {
         let certainty = self.path_certainty.get(grant, || {
             verify::aaudio(&grant, source_rate, source_bits).certainty
         });
-        self.gaps().certainty(certainty)
+        verify::Gaps::underruns(self.ring.as_deref()).certainty(certainty)
     }
 
     fn stop(&mut self) {

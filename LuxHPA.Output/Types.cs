@@ -360,7 +360,8 @@ public sealed record OpenedOutput(
 /// <param name="TimeNs">When <paramref name="Presented"/> was taken, on <see cref="NativeOutput.NowNs"/></param>
 /// <param name="Silence">Frames of silence the library wrote because the ring was empty</param>
 /// <param name="SilencePresented">Frames of that silence among the presented ones</param>
-/// <param name="Underruns">Times the ring ran empty while the output was playing</param>
+/// <param name="Underruns">Times the ring ran empty while the output was playing, and on Android the device
+/// ran dry</param>
 /// <param name="Lost"><see cref="OutputStatus.Ok"/>, or the code that lost the output:
 /// <see cref="OutputStatus.Lost"/> when a reopen can recover it</param>
 /// <param name="Measured"><paramref name="Presented"/> comes from the device clock</param>

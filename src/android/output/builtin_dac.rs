@@ -1395,10 +1395,10 @@ impl<'a> Model<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn system(brand: &str, model: &str, sdk_int: i32) -> SystemInfo {
+    pub(crate) fn system(brand: &str, model: &str, sdk_int: i32) -> SystemInfo {
         SystemInfo {
             sdk_int,
             release: String::new(),
@@ -1416,7 +1416,7 @@ mod tests {
         }
     }
 
-    fn no_policy() -> AudioPolicy {
+    pub(crate) fn no_policy() -> AudioPolicy {
         AudioPolicy {
             files: Vec::new(),
             outputs: Vec::new(),

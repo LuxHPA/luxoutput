@@ -370,6 +370,8 @@ pub struct Shared {
     silence_presented: AtomicU64,
     silence: AtomicU64,
     underruns: AtomicU64,
+    /// Times the device ran dry on its own, on the backends that count it.
+    device_underruns: AtomicU64,
     lost: AtomicI32,
     /// The failure that lost the output, which every later command answers.
     loss: Mutex<Option<Failure>>,
@@ -413,7 +415,10 @@ pub struct Status {
     /// Frames of the library's silence among the presented ones, published with the position.
     pub silence_presented: u64,
     pub silence: u64,
+    /// Times the ring ran empty while the player played, and the device ran dry.
     pub underruns: u64,
+    /// Those of `underruns` where the device ran dry.
+    pub device_underruns: u64,
     pub lost: i32,
     /// The latency the device reports now.
     pub latency: Latency,
@@ -449,6 +454,7 @@ impl Shared {
             silence_presented: AtomicU64::new(0),
             silence: AtomicU64::new(0),
             underruns: AtomicU64::new(0),
+            device_underruns: AtomicU64::new(0),
             lost: AtomicI32::new(status::OK),
             loss: Mutex::new(None),
             latency_seconds: AtomicU64::new(UNKNOWN_SECONDS),
@@ -548,11 +554,13 @@ impl Shared {
                 break (position, silence_presented);
             }
         };
+        let device_underruns = self.device_underruns.load(Ordering::Acquire);
         Status {
             position,
             silence_presented,
             silence: self.silence.load(Ordering::Acquire),
-            underruns: self.underruns.load(Ordering::Acquire),
+            underruns: self.underruns.load(Ordering::Acquire) + device_underruns,
+            device_underruns,
             lost: self.lost.load(Ordering::Acquire),
             latency: Latency {
                 seconds: match self.latency_seconds.load(Ordering::Acquire) {
@@ -562,6 +570,15 @@ impl Shared {
                 frames: self.latency_frames.load(Ordering::Acquire),
             },
         }
+    }
+    /// The device ran dry `count` times since the open. A lower count, as from a device that no
+    /// longer reports it, leaves the highest one.
+    #[cfg(any(
+        target_os = "android",
+        all(test, any(target_os = "linux", target_os = "macos"))
+    ))]
+    pub(crate) fn device_ran_dry(&self, count: u64) {
+        self.device_underruns.fetch_max(count, Ordering::AcqRel);
     }
     /// The failure that lost the output, once it is lost.
     pub fn loss(&self) -> Option<Failure> {

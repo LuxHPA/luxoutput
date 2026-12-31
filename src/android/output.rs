@@ -1054,6 +1054,9 @@ pub(crate) trait Stream: Send {
     /// Progress and health, polled a few times per second.
     fn poll(&mut self) -> StreamPoll;
 
+    /// Times the device ran dry since the stream opened, as last polled.
+    fn underruns(&self) -> u64;
+
     /// What Android granted, with the evidence about the path; it can
     /// change while playing, for example when the routed device is known.
     fn granted(&self) -> Granted;
@@ -1223,7 +1226,10 @@ mod tests {
 
     #[test]
     fn gaps_turn_only_a_bit_perfect_path_into_one_with_gaps() {
-        let underrun = Gaps::underruns(1, None);
+        let underrun = Gaps {
+            underruns: 1,
+            ..Gaps::default()
+        };
         assert_eq!(
             underrun.certainty(Certainty::BitPerfectByAndroid),
             Certainty::BitExactWithGaps
@@ -1246,13 +1252,15 @@ mod tests {
         shared.write(&[7; 8]);
         reader.read(&mut out[..8]);
         reader.silence(&mut out);
-        assert_eq!(Gaps::underruns(0, Some(&shared)), Gaps::default());
+        assert_eq!(Gaps::underruns(Some(&shared)), Gaps::default());
         shared.set_playing(true);
         shared.write(&[7; 8]);
         reader.read(&mut out[..8]);
         reader.silence(&mut out);
+        shared.device_ran_dry(2);
+        shared.device_ran_dry(0);
         assert_eq!(
-            Gaps::underruns(2, Some(&shared)),
+            Gaps::underruns(Some(&shared)),
             Gaps {
                 underruns: 3,
                 ..Gaps::default()
