@@ -107,6 +107,11 @@ impl CallbackState {
                 self.accepted = 0;
                 self.anchor = None;
             }
+            if self.accepted == 0 {
+                // Presented frames count from here: the silence that primed the buffers is
+                // outside them.
+                reader.restart();
+            }
             let tick = sys::tick_ms();
             let now = now_ns();
             // Positions count driver samples, DSD bits for native DSD; the latency
@@ -373,23 +378,6 @@ mod tests {
         atomic::{AtomicU64, Ordering},
     };
 
-    fn write(shared: &Shared, bytes: &[u8]) {
-        let (data, capacity, frame, write, _) = shared.ring();
-        // SAFETY: the test writes frames the reader has not been given, within the ring.
-        unsafe {
-            let start = (*write).load(Ordering::Relaxed);
-            for (i, byte) in bytes.iter().enumerate() {
-                let index = ((start * u64::from(frame) + i as u64) % (capacity * u64::from(frame)))
-                    as usize;
-                *data.add(index) = *byte;
-            }
-            (*write).store(
-                start + bytes.len() as u64 / u64::from(frame),
-                Ordering::Release,
-            );
-        }
-    }
-
     fn state(binding: Binding, representation: Representation) -> (CallbackState, Arc<Shared>) {
         let shared = Shared::new(representation, 64).unwrap();
         let mut state = CallbackState::new(Arc::new(Progress {
@@ -421,18 +409,36 @@ mod tests {
     fn priming_writes_silence_and_leaves_the_ring() {
         let (mut state, shared) =
             state(Binding::Pcm(48_000), Representation::Pcm(PcmFormat::S16Le));
-        write(&shared, &[1; 8]);
+        shared.write(&[1; 8]);
         let (mut left, mut right) = ([9u8; 8], [9u8; 8]);
         state.render(&mut left, &mut right, time(0, 1)).unwrap();
         assert_eq!((left, right), ([0; 8], [0; 8]));
         assert_eq!(shared.queued(), 2);
     }
 
+    /// The first content after a start plays with no silence before it.
+    #[test]
+    fn the_priming_silence_is_outside_the_frames_presented() {
+        let (mut state, shared) =
+            state(Binding::Pcm(48_000), Representation::Pcm(PcmFormat::S16Le));
+        shared.write(&[1; 256]);
+        let (mut left, mut right) = ([0u8; 8], [0u8; 8]);
+        let mut primings = [1, 1].into_iter().chain(std::iter::repeat(0));
+        while shared.status().position.presented.is_none() {
+            // The driver stamps each buffer with the time it runs at.
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let mut time = time(state.accepted, primings.next().unwrap());
+            time.system_ns = u64::from(crate::output::asio::sys::tick_ms()) * 1_000_000;
+            state.render(&mut left, &mut right, time).unwrap();
+        }
+        assert_eq!(shared.status().silence_presented, 0);
+    }
+
     #[test]
     fn ring_frames_split_into_the_channel_buffers_then_silence() {
         let (mut state, shared) =
             state(Binding::Pcm(48_000), Representation::Pcm(PcmFormat::S16Le));
-        write(&shared, &[1, 2, 3, 4, 5, 6, 7, 8]);
+        shared.write(&[1, 2, 3, 4, 5, 6, 7, 8]);
         let (mut left, mut right) = ([9u8; 8], [9u8; 8]);
         state.render(&mut left, &mut right, time(0, 0)).unwrap();
         assert_eq!(left, [1, 2, 5, 6, 0, 0, 0, 0]);
@@ -449,11 +455,11 @@ mod tests {
         state.render(&mut left, &mut right, time(0, 1)).unwrap();
         state.render(&mut left, &mut right, time(0, 0)).unwrap();
         assert_eq!(shared.status().underruns, 0);
-        write(&shared, &[1; 8]);
+        shared.write(&[1; 8]);
         state.render(&mut left, &mut right, time(4, 0)).unwrap();
         state.render(&mut left, &mut right, time(8, 0)).unwrap();
         assert_eq!(shared.status().underruns, 1);
-        write(&shared, &[1; 16]);
+        shared.write(&[1; 16]);
         state.render(&mut left, &mut right, time(12, 0)).unwrap();
         shared.request_flush();
         state.render(&mut left, &mut right, time(16, 0)).unwrap();
@@ -478,7 +484,7 @@ mod tests {
     fn completion_moves_to_where_the_frames_taken_play() {
         let (mut state, shared) =
             state(Binding::Pcm(48_000), Representation::Pcm(PcmFormat::S16Le));
-        write(&shared, &[1; 16]);
+        shared.write(&[1; 16]);
         let (mut left, mut right) = ([0u8; 8], [0u8; 8]);
         state.render(&mut left, &mut right, time(100, 0)).unwrap();
         assert_eq!(state.progress.completion.load(Ordering::Acquire), 104);
@@ -492,7 +498,7 @@ mod tests {
     fn content_without_a_driver_position_has_no_completion() {
         let (mut state, shared) =
             state(Binding::Pcm(48_000), Representation::Pcm(PcmFormat::S16Le));
-        write(&shared, &[1; 8]);
+        shared.write(&[1; 8]);
         let (mut left, mut right) = ([0u8; 8], [0u8; 8]);
         let mut unplaced = time(0, 0);
         unplaced.flags = 0;

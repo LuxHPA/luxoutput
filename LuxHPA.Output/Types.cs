@@ -352,9 +352,9 @@ public sealed record OpenedOutput(
     uint LatencyFrames);
 
 /// <summary>The position of an open output, in device frames since the open or the last flush,
-/// the silence the library wrote included, and the latency the device reports now, as in
-/// <see cref="OpenedOutput"/>: a CoreAudio latency, once known, changes only to another valid
-/// one</summary>
+/// the silence the library wrote included, except the one that primes the buffers of an ASIO
+/// driver, and the latency the device reports now, as in <see cref="OpenedOutput"/>: a CoreAudio
+/// latency, once known, changes only to another valid one</summary>
 /// <param name="Presented">Frames presented, null when unknown</param>
 /// <param name="Delay">Frames between the frame the audio thread takes and its presentation</param>
 /// <param name="TimeNs">When <paramref name="Presented"/> was taken, on <see cref="NativeOutput.NowNs"/></param>

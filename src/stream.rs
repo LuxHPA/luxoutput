@@ -396,7 +396,8 @@ impl Drop for Shared {
 /// A position the owner or the audio thread publishes.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Position {
-    /// Device frames presented since the open or the last flush, silence included.
+    /// Device frames presented since the open or the last flush, silence included, except the
+    /// one that primes the buffers of an ASIO driver.
     pub presented: Option<u64>,
     /// Read from the device clock rather than estimated from what was queued.
     pub measured: bool,
@@ -467,6 +468,24 @@ impl Shared {
             &self.write.0,
             &self.read.0,
         )
+    }
+    /// Writes `bytes`, whole frames there is room for, as the application does.
+    #[cfg(test)]
+    pub(crate) fn write(&self, bytes: &[u8]) {
+        let (data, capacity, frame, write, _) = self.ring();
+        // SAFETY: frames the reader has not been given, within the ring.
+        unsafe {
+            let start = (*write).load(Ordering::Relaxed);
+            for (i, byte) in bytes.iter().enumerate() {
+                let index = ((start * u64::from(frame) + i as u64) % (capacity * u64::from(frame)))
+                    as usize;
+                *data.add(index) = *byte;
+            }
+            (*write).store(
+                start + bytes.len() as u64 / u64::from(frame),
+                Ordering::Release,
+            );
+        }
     }
     /// Frames the ring holds now.
     pub fn queued(&self) -> u64 {
@@ -690,6 +709,11 @@ impl Reader {
         }
         frames
     }
+    /// The frame the next silence starts from in a silence whose DoP markers start with the
+    /// first one: 0 or 1.
+    pub fn silence_phase(&self) -> usize {
+        usize::from(self.marker != DOP_MARKERS[0])
+    }
     /// Publishes `position`, with the frames of silence among those it presented.
     pub fn publish(&mut self, position: Position) {
         let silence = match position.presented {
@@ -904,7 +928,7 @@ fn announce_lost(shared: &Shared, failure: &Failure) {
 }
 
 /// The owner loop: serves the commands and runs the turns of `sink` until [`Command::Close`].
-/// A failed turn loses the output: the device closes, an event says why, and every later
+/// A failed turn loses the output: an event says why, the device closes, and every later
 /// command answers that the output is lost, as it does without a sink.
 fn serve(
     mut sink: Option<Box<dyn Sink>>,
@@ -912,8 +936,10 @@ fn serve(
     commands: &Receiver<(Command, SyncSender<Reply>)>,
 ) {
     let lost = |sink: &mut Option<Box<dyn Sink>>, failure: Failure| -> Failure {
-        if sink.take().is_some() {
+        // The close can take long on a device that is gone: the application knows before it.
+        if let Some(sink) = sink.take() {
             announce_lost(shared, &failure);
+            drop(sink);
         }
         failure
     };
@@ -994,35 +1020,95 @@ fn serve(
 
 #[cfg(test)]
 mod tests {
-    use super::{Position, Reader, Shared};
-    use crate::format::{DsdFormat, PcmFormat, Representation};
-    use std::sync::atomic::Ordering;
+    use super::{
+        Failure, FixedGain, Followed, HardwareLevel, Opened, Output, Position, Reader, Request,
+        Shared, Sink, VolumeError, status,
+    };
+    use crate::format::{Access, DsdFormat, PcmFormat, Representation};
+    use std::{
+        sync::{Arc, mpsc},
+        time::Duration,
+    };
 
-    fn write(shared: &Shared, bytes: &[u8]) {
-        let (data, capacity, frame, write, _) = shared.ring();
-        // SAFETY: the test writes frames the reader has not been given, within the ring.
-        unsafe {
-            let start = (*write).load(Ordering::Relaxed);
-            for (i, byte) in bytes.iter().enumerate() {
-                let index = ((start * u64::from(frame) + i as u64) % (capacity * u64::from(frame)))
-                    as usize;
-                *data.add(index) = *byte;
+    /// A device whose turn fails and whose close lasts until the application knows the loss.
+    struct Unplugged {
+        known: mpsc::Receiver<()>,
+        closed: mpsc::Sender<bool>,
+    }
+    impl Sink for Unplugged {
+        fn opened(&self) -> Opened {
+            Opened {
+                representation: Representation::Pcm(PcmFormat::S32Le),
+                access: Access::Shared,
+                direct: false,
+                physical_rate: None,
+                hardware_volume: false,
+                buffer_frames: 16,
+                period_frames: 4,
+                latency: Default::default(),
             }
-            (*write).store(
-                start + bytes.len() as u64 / u64::from(frame),
-                Ordering::Release,
-            );
         }
+        fn start(&mut self, _shared: Arc<Shared>) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn turn(&mut self) -> Result<bool, Failure> {
+            Err(Failure::new(status::LOST, 0, "unplugged"))
+        }
+        fn idle(&self) -> Duration {
+            Duration::ZERO
+        }
+        fn flush(&mut self) -> Result<(), Failure> {
+            Ok(())
+        }
+        fn drained(&mut self) -> Result<bool, Failure> {
+            Ok(true)
+        }
+        fn set_volume(
+            &mut self,
+            _left: FixedGain,
+            _right: FixedGain,
+        ) -> Result<Option<HardwareLevel>, VolumeError> {
+            Err(VolumeError::Unavailable)
+        }
+        fn read_volume(&mut self) -> Result<Option<Followed>, VolumeError> {
+            Err(VolumeError::Unavailable)
+        }
+    }
+    impl Drop for Unplugged {
+        fn drop(&mut self) {
+            let known = self.known.recv_timeout(Duration::from_secs(1)).is_ok();
+            let _ = self.closed.send(known);
+        }
+    }
+
+    #[test]
+    fn the_application_knows_a_lost_output_before_the_device_closes() {
+        let (tell, known) = mpsc::channel();
+        let (closed, close) = mpsc::channel();
+        let request = Request {
+            rate: 48_000,
+            pcm: true,
+            representation: None,
+            ring_frames: 0,
+        };
+        let output = Output::open(request, move || Ok(Box::new(Unplugged { known, closed })));
+        let output = output.unwrap();
+        while output.shared().loss().is_none() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tell.send(()).unwrap();
+        assert!(close.recv().unwrap(), "the loss came after the close");
+        output.close();
     }
 
     #[test]
     fn frames_wrap_around_the_ring_in_order() {
         let shared = Shared::new(Representation::Pcm(PcmFormat::S16Le), 4).unwrap();
         let mut reader = Reader::new(shared.clone());
-        write(&shared, &[1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]);
+        shared.write(&[1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3]);
         let mut out = [0u8; 8];
         assert_eq!(reader.read(&mut out), 2);
-        write(&shared, &[4, 4, 4, 4, 5, 5, 5, 5]);
+        shared.write(&[4, 4, 4, 4, 5, 5, 5, 5]);
         let mut out = [0u8; 16];
         assert_eq!(reader.read(&mut out), 3);
         assert_eq!(&out[..12], &[3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5]);
@@ -1040,7 +1126,7 @@ mod tests {
         };
         // Handed out: 4 of silence, 2 of content, 2 + 2 of silence in one run, 2 of content.
         reader.silence(&mut out);
-        write(&shared, &[1; 16]);
+        shared.write(&[1; 16]);
         reader.read(&mut out[..16]);
         reader.silence(&mut out[..16]);
         reader.silence(&mut out[..16]);
@@ -1067,7 +1153,7 @@ mod tests {
         reader.silence(&mut out);
         shared.set_playing(true);
         reader.silence(&mut out);
-        write(&shared, &[7; 8]);
+        shared.write(&[7; 8]);
         reader.read(&mut out[..8]);
         reader.silence(&mut out);
         reader.silence(&mut out);
@@ -1080,7 +1166,7 @@ mod tests {
     fn dop_silence_continues_from_the_last_frame_read() {
         let shared = Shared::new(Representation::Dsd(DsdFormat::DopS32LeftLe), 8).unwrap();
         let mut reader = Reader::new(shared.clone());
-        write(&shared, &[0, 1, 2, 0x05, 0, 1, 2, 0x05]);
+        shared.write(&[0, 1, 2, 0x05, 0, 1, 2, 0x05]);
         let mut out = [0u8; 8];
         reader.read(&mut out);
         let mut silence = [0u8; 8];
@@ -1092,7 +1178,7 @@ mod tests {
     fn a_flush_served_by_the_reader_empties_the_ring() {
         let shared = Shared::new(Representation::Pcm(PcmFormat::S16Le), 4).unwrap();
         let mut reader = Reader::new(shared.clone());
-        write(&shared, &[1; 8]);
+        shared.write(&[1; 8]);
         let request = shared.request_flush();
         assert!(!shared.flushed(request));
         assert!(reader.serve_flush());

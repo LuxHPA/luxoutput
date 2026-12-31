@@ -192,9 +192,9 @@ typedef struct lux_ring_info {
 } lux_ring_info;
 
 /* The position of an open output. Counts are device frames since the open or the last
- * lux_flush, the silence the library wrote included. The latency is the one the device
- * reports now, as in lux_opened: a CoreAudio latency, once known, changes only to another
- * valid one. */
+ * lux_flush, the silence the library wrote included, except the one that primes the buffers
+ * of an ASIO driver. The latency is the one the device reports now, as in lux_opened: a
+ * CoreAudio latency, once known, changes only to another valid one. */
 typedef struct lux_state {
     uint64_t presented;      /* frames presented, valid when known is 1 */
     uint64_t delay;          /* frames between the frame the audio thread takes and its presentation */

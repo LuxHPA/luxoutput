@@ -252,7 +252,7 @@ pub fn open(config: Config, request: Request) -> Result<Output, Failure> {
 #[cfg(not(target_os = "android"))]
 pub(crate) const CANDIDATE_RATES: &[u32] = &[
     1536000, 1411200, 768000, 705600, 384000, 352800, 192000, 176400, 96000, 88200, 48000, 44100,
-    32000, 24000, 22500, 16000, 12000, 11025, 8000,
+    32000, 24000, 22050, 16000, 12000, 11025, 8000,
 ];
 
 /// DSD64 to DSD1024 of the 44.1 and 48 kHz families: the DSD bit rates per channel a device
