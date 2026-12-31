@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; lux_abi_version returns the version the library implements. */
-#define LUX_ABI_VERSION 11u
+#define LUX_ABI_VERSION 12u
 
 /* Results. */
 #define LUX_OK 0                 /* the call succeeded */
@@ -225,6 +225,8 @@ typedef struct lux_level {
     int32_t minimum; /* LUX_LEVEL_STEPS: lowest step of the control; 0 otherwise */
     int32_t maximum; /* LUX_LEVEL_STEPS: highest step of the control; 0 otherwise */
     uint32_t muted;  /* 1 when the mute of the control is on */
+    uint32_t refused; /* lux_set_volume: 1 when the device rejected the write and the control
+                       * stays at a level of its own; 0 otherwise */
 } lux_level;
 
 /* A level a control holds, with the gains the player adopts for it (16.16, never above it) and
@@ -347,7 +349,8 @@ int32_t lux_drained(lux_output *output, uint32_t *drained);
 /* Whether the player plays: an empty ring counts as an underrun only while it does. */
 int32_t lux_set_playing(lux_output *output, uint32_t playing);
 /* Sets the hardware volume, gains in 16.16 (0 sets the minimum of the control, the samples
- * stay untouched), and reads the level back into *level when not NULL. */
+ * stay untouched), and reads the level back into *level when not NULL. A write the device
+ * rejects returns LUX_OK with refused set. */
 int32_t lux_set_volume(lux_output *output, int32_t left_gain, int32_t right_gain,
                        lux_level *level);
 /* The level the control holds now, which becomes the baseline of the changes followed. */

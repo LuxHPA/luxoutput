@@ -22,7 +22,7 @@ use std::{
 };
 
 /// Version of the interface.
-const ABI_VERSION: u32 = 11;
+const ABI_VERSION: u32 = 12;
 
 #[repr(C)]
 pub struct lux_config {
@@ -104,6 +104,7 @@ pub struct lux_level {
     pub minimum: i32,
     pub maximum: i32,
     pub muted: u32,
+    pub refused: u32,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -331,6 +332,7 @@ fn level(level: Option<HardwareLevel>) -> lux_level {
             minimum: 0,
             maximum: 0,
             muted: u32::from(muted),
+            refused: 0,
         },
         Some(HardwareLevel::Steps {
             left,
@@ -345,6 +347,7 @@ fn level(level: Option<HardwareLevel>) -> lux_level {
             minimum,
             maximum,
             muted: u32::from(muted),
+            refused: 0,
         },
     }
 }
@@ -873,7 +876,12 @@ pub unsafe extern "C" fn lux_set_volume(
         };
         if !level.is_null() {
             // SAFETY: as the caller guarantees.
-            unsafe { *level = self::level(applied) };
+            unsafe {
+                *level = lux_level {
+                    refused: u32::from(applied.refused),
+                    ..self::level(applied.level)
+                }
+            };
         }
         Ok(())
     })
@@ -1246,12 +1254,13 @@ pub unsafe extern "C" fn lux_android_verify(
 mod tests {
     use super::{
         lux_close, lux_device_volume, lux_drained, lux_fd_duplicate, lux_fd_is_pipe_or_socket,
-        lux_fd_set_nonblocking, lux_last_error, lux_lost, lux_output, lux_state, lux_status,
-        lux_volume,
+        lux_fd_set_nonblocking, lux_last_error, lux_level, lux_lost, lux_output, lux_set_volume,
+        lux_state, lux_status, lux_volume,
     };
     use crate::{
         format::{
             Access, FixedGain, Followed, HardwareLevel, PcmFormat, Representation, VolumeError,
+            VolumeWrite,
         },
         stream::{Failure, Latency, Opened, Output, Request, Shared, Sink, status},
     };
@@ -1290,12 +1299,22 @@ mod tests {
         fn drained(&mut self) -> Result<bool, Failure> {
             self.answers.pop_front().expect("a scripted answer")
         }
+        /// The control holds its step 7 and takes only gain 0.
         fn set_volume(
             &mut self,
+            left: FixedGain,
             _: FixedGain,
-            _: FixedGain,
-        ) -> Result<Option<HardwareLevel>, VolumeError> {
-            Err(VolumeError::Unavailable)
+        ) -> Result<VolumeWrite, VolumeError> {
+            Ok(VolumeWrite {
+                level: Some(HardwareLevel::Steps {
+                    left: 7,
+                    right: 7,
+                    minimum: 0,
+                    maximum: 9,
+                    muted: false,
+                }),
+                refused: left != FixedGain::ZERO,
+            })
         }
         fn read_volume(&mut self) -> Result<Option<Followed>, VolumeError> {
             Err(VolumeError::Unavailable)
@@ -1327,6 +1346,22 @@ mod tests {
         // SAFETY: an open handle and a writable state.
         assert_eq!(unsafe { lux_status(output, &mut state) }, status::OK);
         state
+    }
+
+    #[test]
+    fn a_rejected_volume_is_told_with_the_level_the_control_holds() {
+        let output = scripted(Latency::default(), []);
+        for (gain, refused) in [(FixedGain::UNITY, 1), (FixedGain::ZERO, 0)] {
+            let mut level = lux_level::default();
+            assert_eq!(
+                // SAFETY: an open handle and a writable level.
+                unsafe { lux_set_volume(output, gain.raw(), gain.raw(), &mut level) },
+                status::OK
+            );
+            assert_eq!((level.kind, level.left, level.refused), (2, 7, refused));
+        }
+        // SAFETY: the handle closes once.
+        unsafe { lux_close(output) };
     }
 
     #[test]

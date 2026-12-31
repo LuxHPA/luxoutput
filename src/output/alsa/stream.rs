@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     events::{log_debug, log_error, log_info},
-    format::{Access, FixedGain, Followed, HardwareLevel, VolumeError},
+    format::{Access, FixedGain, Followed, VolumeError, VolumeWrite},
     stream::{
         Config, Failure, Latency, Opened, Position, Reader, Shared, Sink, VolumeMode, now_ns,
     },
@@ -312,7 +312,7 @@ impl Sink for Stream {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         // As R2: the samples stay at unity gain and a mixer failure is logged without
         // stopping playback.
         if self.volume == VolumeMode::Hardware {

@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     format::{
-        Access, BitstreamMode, FixedGain, Followed, HardwareLevel, Representation, VolumeError,
+        Access, BitstreamMode, FixedGain, Followed, Representation, VolumeError, VolumeWrite,
     },
     output::wasapi::{self, EndpointVolume, Signal},
     stream::{Failure, Latency, Opened, Position, Reader, Request, Shared, Sink, now_ns, status},
@@ -350,7 +350,7 @@ impl Sink for Asio {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         self.volume
             .as_ref()
             .ok_or(VolumeError::Unavailable)?

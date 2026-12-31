@@ -16,6 +16,7 @@ use crate::android::verify::Certainty;
 use crate::android::{LiveFormat, LiveTarget, lock, volume};
 use crate::format::{
     Access, DOP_MARKERS, FixedGain, Followed, HardwareLevel, Representation, VolumeError,
+    VolumeWrite,
 };
 use crate::output::volume::{DbControl, HardwareVolumeOffer};
 use crate::stream::{
@@ -478,7 +479,7 @@ impl Sink for AndroidSink {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         let volume = self
             .hardware_volume
             .clone()
@@ -515,11 +516,10 @@ impl Sink for AndroidSink {
         let db = read.db.ok_or(VolumeError::Readback)?;
         control.validate_readback(db)?;
         log::debug!("hardware volume {db:.2} dB, muted {:?}", read.muted);
-        Ok(Some(HardwareLevel::decibels(
-            db,
-            db,
-            read.muted.unwrap_or(false),
-        )))
+        Ok(VolumeWrite {
+            level: Some(HardwareLevel::decibels(db, db, read.muted.unwrap_or(false))),
+            refused: false,
+        })
     }
 
     /// The level the DAC holds, as the library last read it; nothing when the

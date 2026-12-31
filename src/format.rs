@@ -456,6 +456,15 @@ impl HardwareLevel {
     }
 }
 
+/// What a hardware volume write left on the control.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VolumeWrite {
+    /// The level the control holds, when it reads back.
+    pub level: Option<HardwareLevel>,
+    /// The device rejected the write: the control stays at a level of its own.
+    pub refused: bool,
+}
+
 /// Why a hardware volume write was refused or failed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VolumeError {

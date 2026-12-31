@@ -8,7 +8,7 @@ use super::{
     device::{Device, HardwareVolume},
 };
 use crate::{
-    format::{FixedGain, Followed, HardwareLevel, VolumeError},
+    format::{FixedGain, Followed, VolumeError, VolumeWrite},
     stream::{Failure, Opened, Position, Reader, Shared, Sink, now_ns},
 };
 use std::{sync::Arc, time::Duration};
@@ -158,9 +158,9 @@ impl Sink for Stream {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         match self.hardware.as_ref() {
-            Some(hardware) => hardware.apply(left, right).map(Some),
+            Some(hardware) => hardware.apply(left, right),
             None => Err(VolumeError::Unavailable),
         }
     }

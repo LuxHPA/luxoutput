@@ -5,7 +5,7 @@
 //! names another one: the service thread follows its changes while playing and while stopped.
 use super::device::Mixer;
 use crate::{
-    format::{FixedGain, Followed, HardwareLevel},
+    format::{FixedGain, Followed, VolumeWrite},
     stream,
 };
 use std::{
@@ -91,17 +91,25 @@ impl VolumeControl {
         state.adopt(followed);
         Some(followed)
     }
-    /// Applies a requested volume and returns the level the control holds.
+    /// Applies a requested volume and returns what it left on the control.
     /// A request standing for a change followed, the latest or one whose request
     /// is still on the way, only reads it: writing it back could move the
     /// control by a step, and an older change written after a newer one would
     /// undo it.
-    pub(super) fn apply(&self, left: FixedGain, right: FixedGain) -> Option<HardwareLevel> {
+    pub(super) fn apply(&self, left: FixedGain, right: FixedGain) -> VolumeWrite {
         let state = &mut *self.state();
-        let mixer = state.mixer.as_mut()?;
+        let Some(mixer) = state.mixer.as_mut() else {
+            return VolumeWrite {
+                level: None,
+                refused: true,
+            };
+        };
         let gains = (left, right);
         if state.adopted.take(gains) || state.current.is_some_and(|c| (c.left, c.right) == gains) {
-            mixer.read_volume()
+            VolumeWrite {
+                level: mixer.read_volume(),
+                refused: false,
+            }
         } else {
             state.adopted.0.clear();
             state.current = None;

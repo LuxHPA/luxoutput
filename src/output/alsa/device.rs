@@ -8,7 +8,7 @@ use crate::{
     events::{log_debug, log_error, log_info},
     format::{
         Access, BitstreamMode, DeviceQuery, DsdFormat, FixedGain, Followed, HardwareLevel,
-        PcmFormat, Representation,
+        PcmFormat, Representation, VolumeWrite,
     },
     output::volume::step,
     stream::{AlsaBuffer, AlsaIo, AlsaPeriod, Config, VolumeMode},
@@ -275,16 +275,15 @@ impl Mixer {
     }
     /// As R2's set_volume with a mixer control: the control takes the level of
     /// each gain and the switch stays on; a mono control takes the louder
-    /// channel. Returns the level read back.
-    pub(super) fn set_volume(
-        &mut self,
-        left: FixedGain,
-        right: FixedGain,
-    ) -> Option<HardwareLevel> {
+    /// channel. Returns what the write left on the control.
+    pub(super) fn set_volume(&mut self, left: FixedGain, right: FixedGain) -> VolumeWrite {
         let (values, dbs) = levels(self.native.info, [left, right]);
-        let readback = self.write(values, dbs)?;
-        self.held = Some(readback);
-        self.level(readback)
+        let (readback, refused) = self.write(values, dbs);
+        self.held = readback.or(self.held);
+        VolumeWrite {
+            level: readback.and_then(|readback| self.level(readback)),
+            refused,
+        }
     }
     /// The level the control holds, read without writing.
     pub(super) fn read_volume(&mut self) -> Option<HardwareLevel> {
@@ -407,27 +406,30 @@ impl Mixer {
             }
         })
     }
-    /// The readback, or `None` when it failed; a rejected write is logged and
-    /// the readback still reported.
-    fn write(&mut self, values: [sys::Levels; 2], dbs: [f64; 2]) -> Option<sys::Readback> {
+    /// The readback, or `None` when it failed, and whether the write was rejected,
+    /// which is logged.
+    fn write(&mut self, values: [sys::Levels; 2], dbs: [f64; 2]) -> (Option<sys::Readback>, bool) {
         let (read, written) = self.native.set(values);
         if let Err(e) = written {
             log_error!("error setting {} volume: {}", self.name, sys::strerror(e));
         }
+        let refused = written.is_err();
         let readback = read
             .inspect_err(|&e| {
                 log_error!("error reading {} volume: {}", self.name, sys::strerror(e))
             })
-            .ok()?;
-        log_debug!(
-            "{} left: {:3.1}dB -> {} right: {:3.1}dB -> {}",
-            self.name,
-            dbs[0],
-            readback.level[0],
-            dbs[1],
-            readback.level[1]
-        );
-        Some(readback)
+            .ok();
+        if let Some(readback) = readback {
+            log_debug!(
+                "{} left: {:3.1}dB -> {} right: {:3.1}dB -> {}",
+                self.name,
+                dbs[0],
+                readback.level[0],
+                dbs[1],
+                readback.level[1]
+            );
+        }
+        (readback, refused)
     }
 }
 /// What [`Mixer::set_volume`] asks the control for `gains`, and their dB: on a control with a dB

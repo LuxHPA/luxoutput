@@ -70,7 +70,8 @@ public unsafe class Output : IDisposable
     /// samples stay untouched), and returns the level the control holds</summary>
     /// <param name="leftGain">Left gain in 16.16</param>
     /// <param name="rightGain">Right gain in 16.16</param>
-    /// <returns>The level the control holds</returns>
+    /// <returns>The level the control holds, with <see cref="HardwareLevel.Refused"/> when the device
+    /// rejected the write</returns>
     public HardwareLevel SetVolume(int leftGain, int rightGain)
     {
         Native.Level level;

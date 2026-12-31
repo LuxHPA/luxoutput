@@ -386,8 +386,15 @@ public readonly record struct HardwareLevel(LevelKind Kind, int Left, int Right,
     /// <returns>The level</returns>
     internal static HardwareLevel From(in Native.Level level)
     {
-        return new HardwareLevel((LevelKind)level.Kind, level.Left, level.Right, level.Minimum, level.Maximum, level.Muted != 0);
+        return new HardwareLevel((LevelKind)level.Kind, level.Left, level.Right, level.Minimum, level.Maximum, level.Muted != 0)
+        {
+            Refused = level.Refused != 0,
+        };
     }
+
+    /// <summary>The device rejected the write of <see cref="Output.SetVolume"/>: the control stays at a
+    /// level of its own</summary>
+    public bool Refused { get; init; }
 }
 
 /// <summary>A level a control holds, with the gains the player adopts for it (16.16, at most

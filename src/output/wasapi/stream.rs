@@ -6,7 +6,7 @@
 //! read from the stream clock.
 use super::{Error, device, sys};
 use crate::{
-    format::{Access, FixedGain, Followed, HardwareLevel, VolumeError},
+    format::{Access, FixedGain, Followed, VolumeError, VolumeWrite},
     stream::{
         Failure, Latency, Opened, Position, Reader, Request, Shared, Sink, VolumeMode, now_ns,
     },
@@ -176,7 +176,7 @@ impl Sink for Wasapi {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         if self.volume != VolumeMode::Hardware {
             return Err(VolumeError::Unavailable);
         }

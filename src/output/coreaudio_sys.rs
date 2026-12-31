@@ -12,7 +12,10 @@ use super::{
 };
 use crate::{
     events::{log_debug, log_error, log_warn},
-    format::{Access, DsdFormat, FixedGain, HardwareLevel, PcmFormat, Representation, VolumeError},
+    format::{
+        Access, DsdFormat, FixedGain, HardwareLevel, PcmFormat, Representation, VolumeError,
+        VolumeWrite,
+    },
     stream::Reader,
 };
 use std::{
@@ -620,7 +623,7 @@ pub(super) fn set_device_volume(
     offer: HardwareVolumeOffer,
     left: FixedGain,
     right: FixedGain,
-) -> Result<Option<HardwareLevel>, VolumeError> {
+) -> Result<VolumeWrite, VolumeError> {
     let settings = offer.preflight(left, right)?;
     let controls = match offer {
         HardwareVolumeOffer::DbStereo { left, right } => [left, right],
@@ -629,6 +632,7 @@ pub(super) fn set_device_volume(
     };
     let mut levels = [f64::NEG_INFINITY; 2];
     let mut muted = false;
+    let mut refused = false;
     for (index, setting) in settings.into_iter().enumerate() {
         let Some(setting) = setting else {
             continue;
@@ -653,6 +657,7 @@ pub(super) fn set_device_volume(
             return Err(VolumeError::Native);
         }
         if write_status != 0 {
+            refused = true;
             log_error!(
                 "volume {:?} dB on element {}: OSStatus {write_status}; level read back",
                 setting.decibels,
@@ -671,7 +676,10 @@ pub(super) fn set_device_volume(
     if settings[1].is_none() {
         levels[1] = levels[0];
     }
-    Ok(Some(HardwareLevel::decibels(levels[0], levels[1], muted)))
+    Ok(VolumeWrite {
+        level: Some(HardwareLevel::decibels(levels[0], levels[1], muted)),
+        refused,
+    })
 }
 
 #[cfg(test)]

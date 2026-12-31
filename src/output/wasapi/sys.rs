@@ -8,7 +8,7 @@
 use super::{Error, device::*};
 use crate::{
     events::{Level, enabled, log_error, log_info},
-    format::{Access, FixedGain, HardwareLevel, Representation, VolumeError},
+    format::{Access, FixedGain, HardwareLevel, Representation, VolumeError, VolumeWrite},
     output::volume::{
         endpoint_db_scale, endpoint_level, qualify_endpoint_range, qualify_endpoint_readback,
     },
@@ -307,7 +307,7 @@ impl EndpointVolume {
         &self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         let (volume, offer) = (&self.control, self.offer);
         let mut gain = [left.raw(), right.raw()];
         if offer.channels != 2 {
@@ -346,7 +346,7 @@ impl EndpointVolume {
                 }
             });
             // A level the driver rejects is logged; the level read back is reported.
-            if let Err(e) = written {
+            if let Err(e) = &written {
                 log_error!(
                     "endpoint volume {values:?} dB: HRESULT {:#010x} {e}; level read back",
                     e.code().0 as u32
@@ -361,11 +361,14 @@ impl EndpointVolume {
             } else {
                 [volume.GetMasterVolumeLevel().map_err(convert)?; 2]
             };
-            Ok(Some(HardwareLevel::decibels(
-                f64::from(levels[0] * offer.endpoint_scale),
-                f64::from(levels[1] * offer.endpoint_scale),
-                muted,
-            )))
+            Ok(VolumeWrite {
+                level: Some(HardwareLevel::decibels(
+                    f64::from(levels[0] * offer.endpoint_scale),
+                    f64::from(levels[1] * offer.endpoint_scale),
+                    muted,
+                )),
+                refused: written.is_err(),
+            })
         }
     }
 }
@@ -652,7 +655,7 @@ impl Session {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         self.volume
             .as_ref()
             .ok_or(VolumeError::Unavailable)

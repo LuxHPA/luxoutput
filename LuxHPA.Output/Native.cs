@@ -15,7 +15,7 @@ internal static unsafe partial class Native
     internal const string LIBRARY = "luxoutput";
 
     /// <summary>The interface version this binding was written for</summary>
-    internal const uint ABI_VERSION = 11;
+    internal const uint ABI_VERSION = 12;
 
     /// <summary>The <c>LUX_EVENT_LOST</c> kind of a <see cref="Event"/>: an output stopped on a failure</summary>
     internal const uint EVENT_LOST = 1;
@@ -455,6 +455,8 @@ internal static unsafe partial class Native
         public int Maximum;
         /// <summary>1 when the control is muted</summary>
         public uint Muted;
+        /// <summary>1 when the device rejected the write</summary>
+        public uint Refused;
     }
 
     /// <summary>The <c>lux_volume</c> of the C interface</summary>

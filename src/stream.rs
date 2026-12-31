@@ -10,8 +10,8 @@
 use crate::{
     events::{self, Event},
     format::{
-        Access, DOP_MARKERS, DsdFormat, FixedGain, Followed, HardwareLevel, PcmFormat,
-        Representation, VolumeError,
+        Access, DOP_MARKERS, DsdFormat, FixedGain, Followed, PcmFormat, Representation,
+        VolumeError, VolumeWrite,
     },
 };
 use std::{
@@ -293,12 +293,9 @@ pub trait Sink {
     /// call starts the drain, which lasts until the output drains, a flush or the close. A
     /// failure loses the output.
     fn drained(&mut self) -> Result<bool, Failure>;
-    /// Sets the hardware volume and returns the level the control holds, when it reads back.
-    fn set_volume(
-        &mut self,
-        left: FixedGain,
-        right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError>;
+    /// Sets the hardware volume and returns what the write left on the control.
+    fn set_volume(&mut self, left: FixedGain, right: FixedGain)
+    -> Result<VolumeWrite, VolumeError>;
     /// What the player adopts for the level the control holds now.
     fn read_volume(&mut self) -> Result<Option<Followed>, VolumeError>;
     /// Mutes or unmutes the hardware control of the device, for the backends that drive one.
@@ -816,7 +813,7 @@ pub enum Command {
 pub enum Reply {
     Done(Result<(), Failure>),
     Drained(Result<bool, Failure>),
-    Level(Result<Option<HardwareLevel>, Failure>),
+    Level(Result<VolumeWrite, Failure>),
     Followed(Result<Option<Followed>, Failure>),
     #[cfg(any(
         target_os = "android",
@@ -1038,8 +1035,8 @@ fn serve(
 #[cfg(test)]
 mod tests {
     use super::{
-        Failure, FixedGain, Followed, HardwareLevel, Opened, Output, Position, Reader, Request,
-        Shared, Sink, VolumeError, status,
+        Failure, FixedGain, Followed, Opened, Output, Position, Reader, Request, Shared, Sink,
+        VolumeError, VolumeWrite, status,
     };
     use crate::format::{Access, DsdFormat, PcmFormat, Representation};
     use std::{
@@ -1084,7 +1081,7 @@ mod tests {
             &mut self,
             _left: FixedGain,
             _right: FixedGain,
-        ) -> Result<Option<HardwareLevel>, VolumeError> {
+        ) -> Result<VolumeWrite, VolumeError> {
             Err(VolumeError::Unavailable)
         }
         fn read_volume(&mut self) -> Result<Option<Followed>, VolumeError> {

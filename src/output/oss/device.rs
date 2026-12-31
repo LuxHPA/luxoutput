@@ -8,7 +8,7 @@ use crate::{
     events::log_error,
     format::{
         Access, Capabilities, DeviceQuery, DsdFormat, FixedGain, HardwareLevel, PcmFormat,
-        PcmSupport, Representation, VolumeError,
+        PcmSupport, Representation, VolumeError, VolumeWrite,
     },
     output::volume::{oss_level, oss_raw_level},
     stream::{Config, Latency, Opened, Request, VolumeMode},
@@ -314,13 +314,13 @@ impl HardwareVolume {
         &self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<HardwareLevel, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         let level = |gain| oss_level(gain, self.minimum, self.maximum);
         let (left, right) = (level(left), level(right));
-        if let Err(e) = self
+        let written = self
             .mixer
-            .set_level(sys::SOUND_MIXER_VOLUME, left | right << 8)
-        {
+            .set_level(sys::SOUND_MIXER_VOLUME, left | right << 8);
+        if let Err(e) = written {
             log_error!(
                 "mixer vol {left}/{right}: {}; level read back unchanged",
                 std::io::Error::from_raw_os_error(e)
@@ -337,10 +337,13 @@ impl HardwareVolume {
             (f64::from(oss_raw_level(level & 0x7f, self.minimum, self.maximum)) * 100.0 / 256.0)
                 .round() as i32
         };
-        Ok(HardwareLevel::Decibels {
-            left: Some(centi(held)),
-            right: Some(centi(held >> 8)),
-            muted,
+        Ok(VolumeWrite {
+            level: Some(HardwareLevel::Decibels {
+                left: Some(centi(held)),
+                right: Some(centi(held >> 8)),
+                muted,
+            }),
+            refused: written.is_err(),
         })
     }
 }

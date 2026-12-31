@@ -12,8 +12,8 @@ use super::{
 use crate::{
     events::log_info,
     format::{
-        Access, Capabilities, DeviceQuery, DsdFormat, FixedGain, Followed, HardwareLevel,
-        PcmFormat, Representation, VolumeError,
+        Access, Capabilities, DeviceQuery, DsdFormat, FixedGain, Followed, PcmFormat,
+        Representation, VolumeError, VolumeWrite,
     },
     stream::{Config, Failure, Latency, Opened, Reader, Request, Shared, Sink, VolumeMode, status},
 };
@@ -279,7 +279,7 @@ impl Sink for CoreAudio {
         &mut self,
         left: FixedGain,
         right: FixedGain,
-    ) -> Result<Option<HardwareLevel>, VolumeError> {
+    ) -> Result<VolumeWrite, VolumeError> {
         if self.volume != VolumeMode::Hardware {
             return Err(VolumeError::Unavailable);
         }
