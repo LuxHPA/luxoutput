@@ -9,7 +9,9 @@ use super::{Error, device::*};
 use crate::{
     events::{Level, enabled, log_error, log_info},
     format::{Access, FixedGain, HardwareLevel, Representation, VolumeError},
-    output::volume::{endpoint_db_scale, qualify_endpoint_range, qualify_endpoint_readback},
+    output::volume::{
+        endpoint_db_scale, endpoint_level, qualify_endpoint_range, qualify_endpoint_readback,
+    },
     stream::VolumeMode,
 };
 use std::{marker::PhantomData, rc::Rc, sync::Arc, time::Duration};
@@ -289,6 +291,7 @@ impl EndpointVolume {
                 offer: VolumeOffer {
                     minimum_db: minimum_db * endpoint_scale,
                     maximum_db: maximum_db * endpoint_scale,
+                    step_db: step_db * endpoint_scale,
                     endpoint_scale,
                     channels,
                     hardware_mute,
@@ -296,9 +299,8 @@ impl EndpointVolume {
             })
         }
     }
-    /// Gain 0 sets the minimum, as R2 does with a mixer control; any other gain
-    /// is converted to dB and clamped to the range. The system mute is left as
-    /// the user set it. A single-channel endpoint takes the louder channel.
+    /// Sets the step of the endpoint that takes each gain. The system mute is left as the user
+    /// set it. A single-channel endpoint takes the louder channel.
     /// Returns the level set: the endpoint reads back the requested level, as
     /// GetVolumeRange documents, and the mute as the device holds it.
     pub(crate) fn apply(
@@ -307,17 +309,14 @@ impl EndpointVolume {
         right: FixedGain,
     ) -> Result<Option<HardwareLevel>, VolumeError> {
         let (volume, offer) = (&self.control, self.offer);
-        let mut gain = [left.raw().max(0), right.raw().max(0)];
+        let mut gain = [left.raw(), right.raw()];
         if offer.channels != 2 {
             gain = [gain[0].max(gain[1]); 2];
         }
-        let values = gain.map(|g| {
-            if g == 0 {
-                offer.minimum_db
-            } else {
-                ((20. * (f64::from(g) / 65536.).log10()) as f32)
-                    .clamp(offer.minimum_db, offer.maximum_db)
-            }
+        let values = gain.map(|gain| {
+            let (minimum, maximum) = (f64::from(offer.minimum_db), f64::from(offer.maximum_db));
+            let step = f64::from(offer.step_db);
+            endpoint_level(FixedGain::from_raw(gain), minimum, maximum, step) as f32
         });
         let endpoint = values.map(|db| db / offer.endpoint_scale);
         // SAFETY: plain COM calls on this STA's endpoint volume interface.

@@ -4,11 +4,6 @@
 //! The hardware volume rules the outputs share: the decibel controls of CoreAudio with the
 //! levels they take for a gain, and the rules that choose an operating system endpoint and
 //! qualify its volume control.
-#[cfg(any(
-    target_os = "macos",
-    target_os = "android",
-    all(test, target_os = "linux")
-))]
 use crate::format::FixedGain;
 #[cfg(any(target_os = "macos", windows, target_os = "android", test))]
 use crate::format::VolumeError;
@@ -69,6 +64,8 @@ pub enum HardwareVolumeOffer {
 pub struct DbSetting {
     /// Element of the control to write.
     pub(crate) element: u32,
+    /// Gain the level stands for.
+    pub(crate) gain: FixedGain,
     /// Level to write, in dB, clamped to the control's range.
     pub decibels: f64,
     pub(crate) mute: bool,
@@ -80,24 +77,37 @@ pub struct DbSetting {
     all(test, target_os = "linux")
 ))]
 impl DbControl {
-    /// Gain 0 sets the minimum, as R2 does with a mixer control; any other gain
-    /// is converted to dB and clamped to the control's range. The mute stays as
-    /// the user set it.
+    /// The level to write for `gain`, clamped to the range: zero takes the minimum. The steps
+    /// of the control are unknown, so among the levels the gain stands for it is one on the
+    /// coarsest grid from the minimum, where a step most likely lies: the driver then takes
+    /// that step whichever way it rounds. The mute stays as the user set it.
     fn setting(self, gain: FixedGain) -> Result<DbSetting, VolumeError> {
+        const GRIDS: [f64; 6] = [1.0, 0.5, 0.25, 0.125, 0.1, 0.01];
         if gain.raw() < 0 {
             return Err(VolumeError::Negative);
         }
         if !self.maximum.is_finite() || self.minimum.is_nan() || self.minimum > self.maximum {
             return Err(VolumeError::Range);
         }
-        let db = if gain.raw() == 0 {
+        let origin = if self.minimum.is_finite() {
             self.minimum
         } else {
-            (20.0 * (f64::from(gain.raw()) / 65536.0).log10()).clamp(self.minimum, self.maximum)
+            0.0
+        };
+        let levels = gain.levels();
+        let level = if levels.end > self.maximum {
+            self.maximum
+        } else {
+            GRIDS
+                .iter()
+                .map(|grid| origin + ((levels.start - origin) / grid).ceil() * grid)
+                .find(|level| *level < levels.end)
+                .unwrap_or(gain.decibels())
         };
         Ok(DbSetting {
             element: self.element,
-            decibels: db,
+            gain,
+            decibels: level.max(self.minimum),
             mute: self.mute,
         })
     }
@@ -200,6 +210,57 @@ pub(crate) fn endpoint_db_scale(minimum_db: f32, maximum_db: f32, step_db: f32) 
     if scaled { UAC2 } else { 1.0 }
 }
 
+/// The step that takes `gain` on a control with the steps `lowest..=highest`, whose level in dB
+/// `level` gives, never lower on a higher step: the lowest step on a level the gain stands for,
+/// the one asked for or read; otherwise the highest step below them, or the lowest of all.
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android",
+    test
+))]
+pub(crate) fn step(gain: FixedGain, lowest: i64, highest: i64, level: impl Fn(i64) -> f64) -> i64 {
+    let levels = gain.levels();
+    let (mut first, mut end) = (lowest, highest + 1);
+    while first < end {
+        let middle = first + (end - first) / 2;
+        if level(middle) < levels.start {
+            first = middle + 1;
+        } else {
+            end = middle;
+        }
+    }
+    if first > lowest && (first > highest || level(first) >= levels.end) {
+        first - 1
+    } else {
+        first
+    }
+}
+
+/// The level in dB that takes `gain` on an endpoint whose steps of `step_db` start at `minimum`
+/// and end at `maximum`, itself a step.
+#[cfg(any(windows, test))]
+pub(crate) fn endpoint_level(gain: FixedGain, minimum: f64, maximum: f64, step_db: f64) -> f64 {
+    let level = |step: i64| (minimum + step as f64 * step_db).min(maximum);
+    let highest = ((maximum - minimum) / step_db).ceil() as i64;
+    level(step(gain, 0, highest, level))
+}
+
+/// The raw Feature Unit value uaudio.c writes for OSS level `level`, 0 to 100, over
+/// `minimum..=maximum`.
+#[cfg(any(target_os = "freebsd", test))]
+pub(crate) fn oss_raw_level(level: i32, minimum: i32, maximum: i32) -> i32 {
+    (level * (maximum - minimum) / 100 + minimum).clamp(minimum, maximum)
+}
+
+/// The OSS level that takes `gain`, over the raw values `minimum..=maximum` in 1/256 dB.
+#[cfg(any(target_os = "freebsd", test))]
+pub(crate) fn oss_level(gain: FixedGain, minimum: i32, maximum: i32) -> i32 {
+    let level = |level: i64| f64::from(oss_raw_level(level as i32, minimum, maximum)) / 256.0;
+    step(gain, 0, 100, level) as i32
+}
+
 /// Qualifies an endpoint's volume control as the system reports it:
 /// hardware support and a finite, ordered dB range with a positive step.
 #[cfg(any(windows, test))]
@@ -243,12 +304,119 @@ pub(crate) fn qualify_endpoint_readback(
 
 #[cfg(test)]
 mod tests {
-    //! Volume endpoint choice: by ID first, then by a unique exact name, and qualification
-    //! of hardware volume.
+    //! Volume endpoint choice: by ID first, then by a unique exact name, qualification
+    //! of hardware volume, and the step a control takes for a gain.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    use super::DbControl;
     use super::{
-        EndpointChoiceError, VolumeError, choose_endpoint, qualify_endpoint_range,
-        qualify_endpoint_readback,
+        EndpointChoiceError, FixedGain, VolumeError, choose_endpoint, endpoint_level, oss_level,
+        oss_raw_level, qualify_endpoint_range, qualify_endpoint_readback,
     };
+
+    /// The gain of `db` as the player sends it.
+    fn gain(db: f64) -> FixedGain {
+        FixedGain::from_raw((10f64.powf(db / 20.0) * 65536.0).floor() as i32)
+    }
+
+    /// Checks how `place` sets a control with the steps `0..=highest` on the levels in dB `level`
+    /// gives, up to 0 dB.
+    fn check_steps(
+        name: &str,
+        highest: i64,
+        level: impl Fn(i64) -> f64,
+        place: impl Fn(FixedGain) -> f64,
+    ) {
+        for step in 0..highest {
+            let (held, above) = (level(step), level(step + 1));
+            let asked = gain(held);
+            let levels = asked.levels();
+            let alone = above >= levels.end && (step == 0 || level(step - 1) < levels.start);
+            if alone && asked.raw() > 0 {
+                assert_eq!(place(asked), held, "{name}: {held} dB asked");
+            }
+            // What the control holds, adopted and written back, stays.
+            let first = place(asked);
+            assert_eq!(place(gain(first)), first, "{name}: {held} dB adopted");
+            for part in [0.02, 0.5, 0.98] {
+                let between = held + part * (above - held);
+                let levels = gain(between).levels();
+                let width = levels.end - levels.start;
+                let placed = place(gain(between));
+                assert!(
+                    placed <= (between + width).max(level(0)) && placed <= above,
+                    "{name}: {between} dB asked, {placed} dB held"
+                );
+            }
+        }
+        assert_eq!(place(FixedGain::UNITY), level(highest), "{name}: unity");
+        assert_eq!(place(FixedGain::ZERO), level(0), "{name}: zero");
+    }
+
+    #[test]
+    fn an_endpoint_takes_the_step_asked_for() {
+        for (minimum, maximum, step) in [
+            (-96.0, 0.0, 0.5),
+            (-95.25, 0.0, 0.75),
+            (-60.0, 0.0, 1.0),
+            (-95.3, 0.0, 0.5),
+            (-60.0, -30.0, 1.0),
+        ] {
+            // As the system reports them, in 32 bits.
+            let [minimum, maximum, step] =
+                [minimum, maximum, step].map(|db: f64| f64::from(db as f32));
+            let highest = ((maximum - minimum) / step).ceil() as i64;
+            check_steps(
+                &format!("{minimum} dB by {step} dB"),
+                highest,
+                |n| (minimum + n as f64 * step).min(maximum),
+                |gain| endpoint_level(gain, minimum, maximum, step),
+            );
+        }
+    }
+
+    #[test]
+    fn an_oss_mixer_takes_the_step_asked_for() {
+        // The 100 steps of OSS over these ranges are 0.5, 0.75, 1 and 1.27 dB.
+        for minimum in [-50, -75, -100, -127] {
+            let level = |n: i64| f64::from(oss_raw_level(n as i32, minimum * 256, 0)) / 256.0;
+            check_steps(&format!("{minimum} dB"), 100, level, |gain| {
+                level(i64::from(oss_level(gain, minimum * 256, 0)))
+            });
+        }
+    }
+
+    /// A driver that rounds down, to the nearest step or up takes the step asked for, down to
+    /// where the gain stands for more than an eighth of a dB.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_decibel_control_takes_the_step_asked_for_whichever_way_it_rounds() {
+        for (minimum, step) in [(-96.0, 0.5), (-95.25, 0.75), (-60.0, 1.0), (-63.3, 0.5)] {
+            let control = DbControl {
+                element: 0,
+                minimum,
+                maximum: 0.0,
+                mute: false,
+            };
+            let place = |gain: FixedGain| control.setting(gain).unwrap().decibels;
+            for n in 0.. {
+                let held = minimum + f64::from(n) * step;
+                if held > 0.0 {
+                    break;
+                }
+                let levels = gain(held).levels();
+                if levels.end - levels.start < 0.125 {
+                    let steps = (place(gain(held)) - minimum) / step;
+                    assert!(
+                        (steps - f64::from(n)).abs() < 1e-9,
+                        "{held} dB by {step} dB: step {steps}"
+                    );
+                }
+            }
+            assert_eq!(place(FixedGain::UNITY), 0.0);
+            assert_eq!(place(FixedGain::ZERO), minimum);
+        }
+    }
+
     fn endpoints() -> Vec<(String, String)> {
         [
             ("{0.0.0.00000000}.{aaaa}", "Speakers (USB DAC)"),

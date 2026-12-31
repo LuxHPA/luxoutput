@@ -401,13 +401,20 @@ static OSStatus render_device(AudioObjectID device, const AudioTimeStamp *now, c
     registry_leave();
     return noErr;
 }
+/* Whether status says that the object of a call is gone, as when the DAC is unplugged. */
+static int gone(OSStatus status) {
+    return status == kAudioHardwareBadDeviceError || status == kAudioHardwareBadObjectError;
+}
+/* The status of a step that undoes something on the device: done when the device is gone,
+   which takes what the step undoes with it. */
+static OSStatus undone(OSStatus status) { return gone(status) ? noErr : status; }
 /* Stops and tears down the stream; on any failure s is kept so that close can
    be retried, and the caller keeps the Rust context alive too. */
 int player_ca_close(player_ca *s) {
     if (registry_close(s)) return -1;
     OSStatus status;
     if (s->started) {
-        status = s->unit ? AudioOutputUnitStop(s->unit) : AudioDeviceStop(s->device, s->proc);
+        status = undone(s->unit ? AudioOutputUnitStop(s->unit) : AudioDeviceStop(s->device, s->proc));
         if (status) return status;
         s->started = 0;
     }
@@ -419,29 +426,30 @@ int player_ca_close(player_ca *s) {
             s->callback_installed = 0;
         }
         if (!registry_drained(s)) return -1;
-        if (s->initialized) { if ((status = AudioUnitUninitialize(s->unit))) return status; s->initialized = 0; }
+        if (s->initialized) { if ((status = undone(AudioUnitUninitialize(s->unit)))) return status; s->initialized = 0; }
         if ((status = AudioComponentInstanceDispose(s->unit))) return status;
         s->unit = NULL;
     }
-    if (s->proc) { if ((status = AudioDeviceDestroyIOProcID(s->device, s->proc))) return status; s->proc = NULL; }
+    if (s->proc) { if ((status = undone(AudioDeviceDestroyIOProcID(s->device, s->proc)))) return status; s->proc = NULL; }
     if (s->listener) {
         AudioObjectPropertyAddress a = listen_address();
-        if ((status = AudioObjectRemovePropertyListener(s->device, &a, changed, (void *)s->generation))) return status;
+        if ((status = undone(AudioObjectRemovePropertyListener(s->device, &a, changed, (void *)s->generation)))) return status;
         s->listener = 0;
     }
     if (s->stream_listener) {
         AudioObjectPropertyAddress a = listen_address();
-        if ((status = AudioObjectRemovePropertyListener(s->stream, &a, changed, (void *)s->generation))) return status;
+        if ((status = undone(AudioObjectRemovePropertyListener(s->stream, &a, changed, (void *)s->generation)))) return status;
         s->stream_listener = 0;
     }
     if (!registry_drained(s)) return -1;
     /* Restore what exclusive open changed: physical format, rate and hog mode. */
-    if (s->changed_format) { if ((status = set(s->stream, kAudioStreamPropertyPhysicalFormat, 0, sizeof(s->old_physical), &s->old_physical))) return status; s->changed_format = 0; }
-    if (s->changed_rate) { if ((status = set(s->device, kAudioDevicePropertyNominalSampleRate, 0, sizeof(s->old_rate), &s->old_rate))) return status; s->changed_rate = 0; }
+    if (s->changed_format) { if ((status = undone(set(s->stream, kAudioStreamPropertyPhysicalFormat, 0, sizeof(s->old_physical), &s->old_physical)))) return status; s->changed_format = 0; }
+    if (s->changed_rate) { if ((status = undone(set(s->device, kAudioDevicePropertyNominalSampleRate, 0, sizeof(s->old_rate), &s->old_rate)))) return status; s->changed_rate = 0; }
     if (s->hog) {
         pid_t owner = -1;
-        if (get(s->device, kAudioDevicePropertyHogMode, 0, sizeof(owner), &owner)) return -1;
-        if (owner == getpid() && set(s->device, kAudioDevicePropertyHogMode, 0, sizeof(owner), &owner)) return -1;
+        if (undone(get(s->device, kAudioDevicePropertyHogMode, 0, sizeof(owner), &owner))) return -1;
+        if (owner == getpid() &&
+            undone(set(s->device, kAudioDevicePropertyHogMode, 0, sizeof(owner), &owner))) return -1;
         s->hog = 0;
     }
     s->cleaned = 1; return 0;
@@ -623,8 +631,7 @@ int player_ca_poll(player_ca *s) {
         /* Device gone (unplugged): a distinct status, so the owner closes and reopens it. */
         UInt32 alive = 0;
         OSStatus status = get(s->device, kAudioDevicePropertyDeviceIsAlive, 0, sizeof(alive), &alive);
-        if (status == kAudioHardwareBadDeviceError || status == kAudioHardwareBadObjectError ||
-            (!status && !alive)) return kAudioHardwareBadDeviceError;
+        if (gone(status) || (!status && !alive)) return kAudioHardwareBadDeviceError;
         if (status) return -1;
     }
     if (flags & (2 | 4)) return -1;

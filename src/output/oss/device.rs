@@ -10,6 +10,7 @@ use crate::{
         Access, Capabilities, DeviceQuery, DsdFormat, FixedGain, HardwareLevel, PcmFormat,
         PcmSupport, Representation, VolumeError,
     },
+    output::volume::{oss_level, oss_raw_level},
     stream::{Config, Latency, Opened, Request, VolumeMode},
 };
 
@@ -299,7 +300,7 @@ impl HardwareVolume {
             })
             .filter_map(|node| {
                 let (minimum, maximum) = (read(&node, "min")?, read(&node, "max")?);
-                (minimum < maximum && read(&node, "val")? == raw_level(level, minimum, maximum))
+                (minimum < maximum && read(&node, "val")? == oss_raw_level(level, minimum, maximum))
                     .then_some((minimum, maximum))
             });
         let (Some(range), None) = (volumes.next(), volumes.next()) else {
@@ -307,33 +308,14 @@ impl HardwareVolume {
         };
         Ok(range)
     }
-    /// As R2 with a mixer control: gain 0 sets the minimum and any other gain goes to the OSS
-    /// level whose raw value is nearest its dB, clamped to the range, each channel on its
-    /// own. The USB mute stays as the user set it. Returns the levels read back from the
-    /// mixer, and the mute.
+    /// Sets each channel to the OSS level of its gain. The USB mute stays as the user set it.
+    /// Returns the levels read back from the mixer, and the mute.
     pub(super) fn apply(
         &self,
         left: FixedGain,
         right: FixedGain,
     ) -> Result<HardwareLevel, VolumeError> {
-        let level = |gain: FixedGain| {
-            let gain = gain.raw().max(0);
-            if gain == 0 {
-                return 0;
-            }
-            let target = 20.0 * (f64::from(gain) / 65536.0).log10() * 256.0;
-            let span = f64::from(self.maximum - self.minimum);
-            let estimate = (target - f64::from(self.minimum)) * 100.0 / span;
-            let candidates =
-                [estimate.floor(), estimate.ceil()].map(|e| e.clamp(0.0, 100.0) as i32);
-            let distance =
-                |e: i32| (f64::from(raw_level(e, self.minimum, self.maximum)) - target).abs();
-            if distance(candidates[0]) <= distance(candidates[1]) {
-                candidates[0]
-            } else {
-                candidates[1]
-            }
-        };
+        let level = |gain| oss_level(gain, self.minimum, self.maximum);
         let (left, right) = (level(left), level(right));
         if let Err(e) = self
             .mixer
@@ -352,8 +334,8 @@ impl HardwareVolume {
             .level(sys::SOUND_MIXER_VOLUME)
             .map_err(|_| VolumeError::Readback)?;
         let centi = |level: i32| {
-            (f64::from(raw_level(level & 0x7f, self.minimum, self.maximum)) * 100.0 / 256.0).round()
-                as i32
+            (f64::from(oss_raw_level(level & 0x7f, self.minimum, self.maximum)) * 100.0 / 256.0)
+                .round() as i32
         };
         Ok(HardwareLevel::Decibels {
             left: Some(centi(held)),
@@ -361,9 +343,4 @@ impl HardwareVolume {
             muted,
         })
     }
-}
-
-/// The raw Feature Unit value uaudio.c writes for OSS level `level`.
-fn raw_level(level: i32, minimum: i32, maximum: i32) -> i32 {
-    (level * (maximum - minimum) / 100 + minimum).clamp(minimum, maximum)
 }

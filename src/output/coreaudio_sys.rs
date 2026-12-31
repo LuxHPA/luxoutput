@@ -690,6 +690,9 @@ mod tests {
         },
     };
 
+    /// A stereo frame of 32-bit samples.
+    const FRAME: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
+
     /// A stream with no native handle, its admission open and a ring of 16 S32 frames.
     fn synthetic_stream() -> (Stream, Arc<Shared>) {
         let shared = Shared::new(Representation::Pcm(PcmFormat::S32Le), 16).unwrap();
@@ -713,20 +716,6 @@ mod tests {
             }),
         };
         (stream, shared)
-    }
-
-    /// Writes `frames` frames of the bytes `1..=8` each into the ring.
-    fn fill(shared: &Shared, frames: u64) {
-        let (data, capacity, frame, write, _) = shared.ring();
-        // SAFETY: the test writes frames the reader has not been given, within the ring.
-        unsafe {
-            let start = (*write).load(Ordering::Relaxed);
-            for n in start..start + frames {
-                let at = data.add(((n % capacity) * u64::from(frame)) as usize);
-                std::ptr::copy_nonoverlapping([1u8, 2, 3, 4, 5, 6, 7, 8].as_ptr(), at, 8);
-            }
-            (*write).store(start + frames, Ordering::Release);
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -760,7 +749,7 @@ mod tests {
     #[test]
     fn render_gate_refuses_overlapping_callbacks_and_admits_none_once_closed() {
         let (mut stream, shared) = synthetic_stream();
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         // A second callback while one holds the payload fails the stream without touching it.
         stream.context.gate.fetch_or(CLAIMED, Ordering::AcqRel);
         let mut bytes = [0u8; 16];
@@ -804,7 +793,7 @@ mod tests {
     #[test]
     fn render_takes_the_ring_interleaved_or_planar_and_fills_the_rest_with_silence() {
         let (mut stream, shared) = synthetic_stream();
-        fill(&shared, 1);
+        shared.write(&FRAME);
         let mut interleaved = [0xffu8; 16];
         let host = now_ns();
         let pointer = interleaved.as_mut_ptr().cast();
@@ -827,7 +816,7 @@ mod tests {
             [1, 2, 3, 4, 5, 6, 7, 8, 0, 0, 0, 0, 0, 0, 0, 0]
         );
 
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let mut planar = [0xffu8; 16];
         let (left, right) = planar.split_at_mut(8);
         let host = now_ns();
@@ -859,7 +848,7 @@ mod tests {
         let host = now_ns();
         // A buffer short of two interleaved frames.
         let (mut stream, shared) = synthetic_stream();
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let mut short = [0u8; 15];
         let pointer = short.as_mut_ptr().cast();
         assert_eq!(
@@ -885,7 +874,7 @@ mod tests {
         );
         // Planar channels that overlap.
         let (mut stream, shared) = synthetic_stream();
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let mut overlapping = [0u8; 8];
         let pointer = overlapping.as_mut_ptr().cast();
         assert_eq!(call(&mut stream, pointer, 8, pointer, 8, 1, 2, host, 0), -1);
@@ -898,7 +887,7 @@ mod tests {
         );
         // More frames than the stream opened for.
         let (mut stream, shared) = synthetic_stream();
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let mut bounded = [0u8; 128];
         let pointer = bounded.as_mut_ptr().cast();
         assert_eq!(
@@ -951,7 +940,7 @@ mod tests {
         );
         assert_eq!(stream.context.completion.load(Ordering::Acquire), 0);
         // Frames taken: their callback and the latency, from the output time.
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let host = now_ns();
         let output = host + 1_000_000;
         assert_eq!(
@@ -974,7 +963,7 @@ mod tests {
             output + pre
         );
         // Without an output timestamp the frames leave at the callback time.
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         stream
             .context
             .latency
@@ -1012,7 +1001,7 @@ mod tests {
             .context
             .latency
             .store(f64::MAX.to_bits(), Ordering::Release);
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let host = now_ns();
         assert_eq!(
             call(
@@ -1034,7 +1023,7 @@ mod tests {
             .context
             .latency
             .store(0.001_f64.to_bits(), Ordering::Release);
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         assert_eq!(
             call(
                 &mut stream,
@@ -1057,7 +1046,7 @@ mod tests {
         let (mut stream, shared) = synthetic_stream();
         let mut bytes = [0u8; 16];
         let pointer = bytes.as_mut_ptr().cast();
-        fill(&shared, 2);
+        shared.write(&FRAME.repeat(2));
         let output = u64::MAX - 1;
         assert_eq!(
             call(
@@ -1079,7 +1068,7 @@ mod tests {
     #[test]
     fn a_flush_served_by_the_callback_starts_the_position_again() {
         let (mut stream, shared) = synthetic_stream();
-        fill(&shared, 4);
+        shared.write(&FRAME.repeat(4));
         let mut bytes = [0u8; 16];
         let pointer = bytes.as_mut_ptr().cast();
         let host = now_ns();

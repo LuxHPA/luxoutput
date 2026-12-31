@@ -150,10 +150,7 @@ mod tests {
             Request, VolumeMode, status,
         },
     };
-    use std::{
-        sync::atomic::Ordering,
-        time::{Duration, Instant},
-    };
+    use std::time::{Duration, Instant};
 
     const KNOWN_PREFIX: [i32; 2] = [0x0102_0304, -0x1122_3344];
 
@@ -210,14 +207,8 @@ mod tests {
             let output = opened("null", io);
             assert_opened(output.opened());
             let shared = output.shared().clone();
-            let (data, _, frame, write, _) = shared.ring();
-            assert_eq!(frame, 8);
-            // SAFETY: the ring is empty and the frame lies within it.
-            unsafe {
-                let bytes = [KNOWN_PREFIX[0].to_le_bytes(), KNOWN_PREFIX[1].to_le_bytes()];
-                std::ptr::copy_nonoverlapping(bytes.as_flattened().as_ptr(), data, 8);
-                (*write).store(1, Ordering::Release);
-            }
+            let frame = [KNOWN_PREFIX[0].to_le_bytes(), KNOWN_PREFIX[1].to_le_bytes()];
+            shared.write(frame.as_flattened());
             shared.set_playing(true);
             let deadline = Instant::now() + Duration::from_secs(5);
             while shared.queued() > 0 || shared.status().position.presented.is_none() {

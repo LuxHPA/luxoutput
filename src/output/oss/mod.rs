@@ -35,10 +35,10 @@
 //! Writes are bounded by the `GETOSPACE` free space in whole frames. Flush and close issue
 //! `SNDCTL_DSP_HALT` first, which discards the queued audio. A drain stops writing silence
 //! and waits without blocking until the ring is empty and `GETODELAY` is down to two owner
-//! polls (20 ms of audio), within a 2 s limit, then `SNDCTL_DSP_SYNC` plays that remainder
-//! and the hardware buffer before the device closes for the new format; a flush during that
-//! wait halts the queue. `EBADF` or `ENXIO` from `GETOSPACE` or a write (for example after
-//! `usbconfig reset`) loses the output.
+//! polls (20 ms of audio), as long as the caller asks, then `SNDCTL_DSP_SYNC` plays that
+//! remainder and the hardware buffer before the device closes for the new format; a flush
+//! during that wait halts the queue. `EBADF` or `ENXIO` from `GETOSPACE` or a write (for
+//! example after `usbconfig reset`) loses the output.
 //!
 //! Presentation is estimated as written frames minus `SNDCTL_DSP_GETODELAY`, as R2 and ALSA
 //! do with the PCM delay. `GETODELAY` counts the channel's software buffer and moves by one

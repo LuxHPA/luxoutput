@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Simone Filippini <info@simonefilippini.it>
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The -V control, held open for the whole life of the process once the first open of the
-//! PCM names its card: the service thread follows its changes while playing and while
-//! stopped.
+//! The -V control, held open from the open of the PCM that names its card to the open that
+//! names another one: the service thread follows its changes while playing and while stopped.
 use super::device::Mixer;
 use crate::{
     format::{FixedGain, Followed, HardwareLevel},
@@ -46,13 +45,18 @@ impl VolumeControl {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    /// Opens `mixer` on `device` unless it is open and its events are read. A
-    /// control opened again holds a level of its own: the changes followed on
-    /// the previous one no longer stand for it, and it takes the gains wanted.
+    /// Opens `mixer` on `device` in place of the control of the previous open,
+    /// unless it is that control and its events are read. A control opened
+    /// again holds a level of its own: the changes followed on the previous one
+    /// no longer stand for it, and it takes the gains wanted.
     /// The service thread follows the control from its first open.
     pub(super) fn attach(&'static self, device: &str, mixer: &stream::Mixer) {
         let state = &mut *self.state();
-        if state.mixer.as_ref().is_some_and(Mixer::following) {
+        if state
+            .mixer
+            .as_ref()
+            .is_some_and(|open| open.follows(device, mixer))
+        {
             return;
         }
         state.mixer = Mixer::open(device, &mixer.name, mixer.index);

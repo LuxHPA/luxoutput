@@ -5,6 +5,8 @@
 //! capabilities a device query finds, the gains and levels of hardware volume, and the
 //! silence of each representation.
 
+use std::ops::Range;
+
 /// PCM storage of one sample of one channel; conversion applies no dither.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PcmFormat {
@@ -406,6 +408,14 @@ impl FixedGain {
     /// The gain in decibels: negative infinity at zero.
     pub fn decibels(self) -> f64 {
         20.0 * (f64::from(self.0) / f64::from(Self::UNITY.0)).log10()
+    }
+    /// The levels in decibels this gain stands for: a player rounds a level down to the gain, so
+    /// they run from the decibels of this gain to those of the next one.
+    pub fn levels(self) -> Range<f64> {
+        // Room for the levels a system reports as 32-bit floats.
+        const ROUNDING: f64 = 1e-5;
+        let raw = self.0.max(0);
+        Self(raw).decibels() - ROUNDING..Self(raw.saturating_add(1)).decibels() + ROUNDING
     }
 }
 

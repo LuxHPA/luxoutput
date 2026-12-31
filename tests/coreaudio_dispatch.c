@@ -3,8 +3,8 @@
 
 /* Lifetime tests for the callback registry of the CoreAudio shim: callbacks carrying an old
  * generation leave a reused registration untouched, active callbacks block close and new
- * reservations, saturation latches a fault for its own generation only, and reservation
- * fails once generations run out.
+ * reservations, saturation latches a fault for its own generation only, reservation fails
+ * once generations run out, and a registration whose device is gone closes.
  * A standalone macOS program; it includes the shim source to reach its static functions. */
 #include <AudioToolbox/AudioToolbox.h>
 #include <CoreAudio/CoreAudio.h>
@@ -183,10 +183,24 @@ static int saturation_fault_highwater_and_generation_exhaustion(void) {
     return 0;
 }
 
+/* Every step that undoes the open meets a device object that no longer exists. */
+static int a_device_that_is_gone_closes(void) {
+    reset_registry();
+    player_ca *registration = make_registration();
+    CHECK(registration != NULL);
+    registration->device = registration->stream = 0x7ffffff0;
+    registration->proc = render_device;
+    registration->started = registration->listener = registration->stream_listener = 1;
+    registration->changed_format = registration->changed_rate = registration->hog = 1;
+    CHECK(close_and_release(registration) == 0);
+    return 0;
+}
+
 int main(void) {
     CHECK(old_callbacks_do_not_touch_reused_registration() == 0);
     CHECK(active_entries_block_close_and_reservation() == 0);
     CHECK(saturation_fault_highwater_and_generation_exhaustion() == 0);
+    CHECK(a_device_that_is_gone_closes() == 0);
     puts("coreaudio dispatch lifetime tests: PASS");
     return 0;
 }

@@ -51,6 +51,14 @@ pub(crate) struct MixerInfo {
     pub(crate) db: u32,
     pub(crate) stereo: u32,
 }
+/// The levels a channel of a mixer control may take: hundredths of a dB when it has a dB scale,
+/// otherwise one raw step.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct Levels {
+    pub(crate) lowest: i64,
+    pub(crate) highest: i64,
+}
 unsafe extern "C" {
     fn player_alsa_open(
         name: *const c_char,
@@ -89,8 +97,8 @@ unsafe extern "C" {
     fn player_mixer_get(mixer: *mut c_void, level: *mut i64, raw: *mut i64, mute: *mut i32) -> i32;
     fn player_mixer_set(
         mixer: *mut c_void,
-        left: i64,
-        right: i64,
+        left: Levels,
+        right: Levels,
         level: *mut i64,
         raw: *mut i64,
         actual_mute: *mut i32,
@@ -317,7 +325,7 @@ impl Mixer {
     /// Writes the levels, turns the switch on and reads them back as [`Mixer::get`].
     /// Returns the readback, or its first native error, and the first native
     /// error of the write, which does not stop the readback.
-    pub(crate) fn set(&mut self, values: [i64; 2]) -> (Result<Readback, i32>, Result<(), i32>) {
+    pub(crate) fn set(&mut self, values: [Levels; 2]) -> (Result<Readback, i32>, Result<(), i32>) {
         let mut readback = Readback::default();
         let mut actual_mute = 0;
         let mut write_error = 0;

@@ -361,21 +361,34 @@ int player_mixer_get(player_mixer *m, int64_t *level, int64_t *raw, int *mute) {
     }
     return first;
 }
+/* The levels a channel may take: hundredths of a dB on a control with a dB scale,
+ * otherwise one raw step. */
+typedef struct player_levels { int64_t lowest, highest; } player_levels;
+static int in_long(player_levels asked) { return asked.lowest >= LONG_MIN && asked.highest <= LONG_MAX; }
+/* Writes the lowest step of a control with a dB scale on a level asked for,
+ * otherwise the highest step below them. */
+static int mixer_set_db(snd_mixer_elem_t *elem, snd_mixer_selem_channel_id_t ch, player_levels asked) {
+    long step, level;
+    int err = snd_mixer_selem_ask_playback_dB_vol(elem, (long)asked.lowest, 1, &step);
+    if (err >= 0) err = snd_mixer_selem_ask_playback_vol_dB(elem, step, &level);
+    if (err >= 0 && level > asked.highest)
+        err = snd_mixer_selem_ask_playback_dB_vol(elem, (long)asked.lowest, -1, &step);
+    return err < 0 ? err : snd_mixer_selem_set_playback_volume(elem, ch, step);
+}
 /* As R2's set_mixer: each channel is written, then the playback switch is
  * turned on. A rejected write goes to *write_error and the readback of
  * player_mixer_get still runs; the return value is the first read error. */
-int player_mixer_set(player_mixer *m, int64_t left, int64_t right,
+int player_mixer_set(player_mixer *m, player_levels left, player_levels right,
         int64_t *level, int64_t *raw, int *actual_mute, int *write_error) {
     if (!m->elem) return -ENODEV;
-    if ((!m->info.stereo && left != right) ||
-        left < LONG_MIN || left > LONG_MAX || right < LONG_MIN || right > LONG_MAX) return -EINVAL;
+    if ((!m->info.stereo && left.lowest != right.lowest) || !in_long(left) || !in_long(right)) return -EINVAL;
     int err;
     *write_error = 0;
     for (int i = 0; i < (m->info.stereo ? 2 : 1); ++i) {
         snd_mixer_selem_channel_id_t ch = i ? SND_MIXER_SCHN_FRONT_RIGHT : SND_MIXER_SCHN_FRONT_LEFT;
-        long value = (long)(i ? right : left);
-        if (m->info.db) err = snd_mixer_selem_set_playback_dB(m->elem, ch, value, 1);
-        else err = snd_mixer_selem_set_playback_volume(m->elem, ch, value);
+        player_levels asked = i ? right : left;
+        if (m->info.db) err = mixer_set_db(m->elem, ch, asked);
+        else err = snd_mixer_selem_set_playback_volume(m->elem, ch, (long)asked.lowest);
         if (err < 0 && !*write_error) *write_error = err;
     }
     if (snd_mixer_selem_has_playback_switch(m->elem) &&

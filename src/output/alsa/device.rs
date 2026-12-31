@@ -10,6 +10,7 @@ use crate::{
         Access, BitstreamMode, DeviceQuery, DsdFormat, FixedGain, Followed, HardwareLevel,
         PcmFormat, Representation,
     },
+    output::volume::step,
     stream::{AlsaBuffer, AlsaIo, AlsaPeriod, Config, VolumeMode},
 };
 
@@ -189,7 +190,7 @@ impl Device {
             card: o.card,
         };
         let device = Self { pcm, opened };
-        // The first open tells the card of the -V control, which then stays open.
+        // The open tells the card of the -V control, which then stays open.
         if config.volume == VolumeMode::Hardware
             && let Some(mixer) = &config.mixer
         {
@@ -207,8 +208,7 @@ impl Device {
     }
     /// At every open the DAC goes to full gain: every playback control of the
     /// card, except the -V one, goes to 0 dB (its maximum without 0 dB in range)
-    /// with its switch on, as R2's set_mixer at full volume. Failures are logged
-    /// and playback proceeds.
+    /// with its switch on. Failures are logged and playback proceeds.
     pub(super) fn open_mixers(&self, config: &Config) {
         let device = self.mixer_device(config);
         let volume = config.mixer.as_ref();
@@ -228,7 +228,11 @@ impl Device {
                             i.db_max
                         };
                         let db = if i.db == 0 { 0.0 } else { value as f64 / 100.0 };
-                        let _ = mixer.write([value; 2], [db; 2]);
+                        let level = sys::Levels {
+                            lowest: value,
+                            highest: value,
+                        };
+                        let _ = mixer.write([level; 2], [db; 2]);
                     }
                 }
             }
@@ -238,7 +242,10 @@ impl Device {
 }
 pub(super) struct Mixer {
     native: sys::Mixer,
+    /// The mixer device the control belongs to.
+    device: String,
     name: String,
+    index: u32,
     /// What the control held at the last read, the baseline that tells a change
     /// made outside the player from the player's own writes.
     held: Option<sys::Readback>,
@@ -250,7 +257,9 @@ impl Mixer {
         match sys::Mixer::open(device, name, index) {
             Ok(native) => Some(Self {
                 native,
+                device: device.to_owned(),
                 name: name.to_owned(),
+                index,
                 held: None,
                 following: true,
             }),
@@ -264,9 +273,9 @@ impl Mixer {
             }
         }
     }
-    /// As R2's set_volume with a mixer control: gain 0 takes the minimum of
-    /// the range, the switch stays on and the gains are clamped to the range;
-    /// a mono control takes the louder channel. Returns the level read back.
+    /// As R2's set_volume with a mixer control: the control takes the level of
+    /// each gain and the switch stays on; a mono control takes the louder
+    /// channel. Returns the level read back.
     pub(super) fn set_volume(
         &mut self,
         left: FixedGain,
@@ -287,9 +296,12 @@ impl Mixer {
             }
         }
     }
-    /// Whether the events of the control are still read.
-    pub(super) fn following(&self) -> bool {
+    /// Whether this is the control `mixer` of `device`, with its events still read.
+    pub(super) fn follows(&self, device: &str, mixer: &crate::stream::Mixer) -> bool {
         self.following
+            && self.device == device
+            && self.name == mixer.name
+            && self.index == mixer.index
     }
     /// Handles the events of the control and returns what the player adopts
     /// when the control holds a level other than the last one read: a change
@@ -397,7 +409,7 @@ impl Mixer {
     }
     /// The readback, or `None` when it failed; a rejected write is logged and
     /// the readback still reported.
-    fn write(&mut self, values: [i64; 2], dbs: [f64; 2]) -> Option<sys::Readback> {
+    fn write(&mut self, values: [sys::Levels; 2], dbs: [f64; 2]) -> Option<sys::Readback> {
         let (read, written) = self.native.set(values);
         if let Err(e) = written {
             log_error!("error setting {} volume: {}", self.name, sys::strerror(e));
@@ -418,31 +430,46 @@ impl Mixer {
         Some(readback)
     }
 }
-/// The values [`Mixer::set_volume`] writes for `gains`, and their dB.
-fn levels(i: sys::MixerInfo, gains: [FixedGain; 2]) -> ([i64; 2], [f64; 2]) {
-    let mut gains = gains.map(|gain| gain.raw().max(0));
+/// What [`Mixer::set_volume`] asks the control for `gains`, and their dB: on a control with a dB
+/// scale the hundredths of a dB each gain stands for, or the next one above when there are none;
+/// otherwise the step that takes it.
+fn levels(i: sys::MixerInfo, gains: [FixedGain; 2]) -> ([sys::Levels; 2], [f64; 2]) {
+    let mut gains = gains.map(FixedGain::raw);
     if i.stereo == 0 {
         gains = [gains[0].max(gains[1]); 2];
     }
-    let dbs = gains.map(|gain| FixedGain::from_raw(gain).decibels());
-    let values = dbs.map(|db| {
+    let gains = gains.map(FixedGain::from_raw);
+    let values = gains.map(|gain| {
         if i.db != 0 {
-            (db * 100.0).clamp(i.db_min as f64, i.db_max as f64) as i64
+            let levels = gain.levels();
+            let (minimum, maximum) = (i.db_min as f64, i.db_max as f64);
+            let lowest = (levels.start * 100.0).ceil().clamp(minimum, maximum);
+            sys::Levels {
+                lowest: lowest as i64,
+                highest: ((levels.end * 100.0).ceil() - 1.0).max(lowest) as i64,
+            }
         } else {
-            let fraction = if db > -72.0 {
-                (72.0 + db.floor()) / 72.0
-            } else {
-                0.0
-            };
-            (i.raw_min as f64 + fraction.clamp(0.0, 1.0) * (i.raw_max as f64 - i.raw_min as f64))
-                as i64
+            let step = step(gain, i.raw_min, i.raw_max, |step| step_db(i, step));
+            sys::Levels {
+                lowest: step,
+                highest: step,
+            }
         }
     });
-    (values, dbs)
+    (values, gains.map(FixedGain::decibels))
+}
+/// The dB of a step of a control without a dB scale, whose steps spread over the 72 dB below
+/// 0 dB.
+fn step_db(i: sys::MixerInfo, step: i64) -> f64 {
+    if i.raw_max > i.raw_min {
+        72.0 * (step - i.raw_min) as f64 / (i.raw_max - i.raw_min) as f64 - 72.0
+    } else {
+        0.0
+    }
 }
 /// The gains a control holding `readback` stands for, the inverse of
-/// [`levels`] rounded down so that writing them never sets a higher level, and
-/// at most unity: 0 when muted or below the lowest gain Q16.16 holds.
+/// [`levels`]: writing them sets a step on the same level, never a higher one. At
+/// most unity: 0 when muted or below the lowest gain Q16.16 holds.
 fn gains(i: sys::MixerInfo, readback: sys::Readback) -> [FixedGain; 2] {
     readback.level.map(|value| {
         if readback.muted {
@@ -450,10 +477,8 @@ fn gains(i: sys::MixerInfo, readback: sys::Readback) -> [FixedGain; 2] {
         }
         let db = if i.db != 0 {
             value as f64 / 100.0
-        } else if i.raw_max > i.raw_min {
-            72.0 * (value - i.raw_min) as f64 / (i.raw_max - i.raw_min) as f64 - 72.0
         } else {
-            0.0
+            step_db(i, value)
         };
         FixedGain::from_raw(
             (f64::from(FixedGain::UNITY.raw()) * 10f64.powf(db / 20.0))
@@ -583,7 +608,7 @@ pub(crate) fn query_device(
 
 #[cfg(test)]
 mod tests {
-    use super::{gains, levels, range, sys};
+    use super::{gains, levels, range, step_db, sys};
 
     fn readback(level: i64, muted: bool) -> sys::Readback {
         sys::Readback {
@@ -593,7 +618,7 @@ mod tests {
         }
     }
 
-    /// Writing the gains adopted from a level never asks for a higher one.
+    /// Writing the gains adopted from a level asks for that level, never for a higher one.
     #[test]
     fn adopted_gains_never_raise_the_control() {
         let decibels = |db_min, db_max| sys::MixerInfo {
@@ -609,7 +634,16 @@ mod tests {
                 let adopted = gains(info, readback(level, false));
                 assert!(adopted.iter().all(|g| (0..=65_536).contains(&g.raw())));
                 let (values, _) = levels(info, adopted);
-                assert!(values.iter().all(|&v| v <= level), "{level} -> {values:?}");
+                assert!(
+                    values.iter().all(|v| v.lowest <= level),
+                    "{level} -> {values:?}"
+                );
+                if adopted[0].raw() > 0 && level <= 0 {
+                    assert!(
+                        values.iter().all(|v| v.highest >= level),
+                        "{level} -> {values:?}"
+                    );
+                }
             }
         }
         for (raw_min, raw_max) in [(0, 100), (0, 255), (-50, 37)] {
@@ -619,8 +653,16 @@ mod tests {
                 ..Default::default()
             };
             for level in raw_min..=raw_max {
-                let (values, _) = levels(info, gains(info, readback(level, false)));
-                assert!(values.iter().all(|&v| v <= level), "{level} -> {values:?}");
+                let adopted = gains(info, readback(level, false));
+                let (values, _) = levels(info, adopted);
+                assert!(values.iter().all(|v| v.lowest <= level));
+                // Several steps on the level of one gain go to the lowest of them.
+                if level == raw_min || step_db(info, level - 1) < adopted[0].levels().start {
+                    assert!(
+                        values.iter().all(|v| v.lowest == level),
+                        "{level} -> {values:?}"
+                    );
+                }
             }
         }
     }

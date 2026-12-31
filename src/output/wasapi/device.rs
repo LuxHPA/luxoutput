@@ -65,6 +65,7 @@ impl Config {
 pub(crate) struct VolumeOffer {
     pub(crate) minimum_db: f32,
     pub(crate) maximum_db: f32,
+    pub(crate) step_db: f32,
     /// Real dB per endpoint unit: 1, or 256 for a driver that publishes its
     /// levels 256 times too small.
     pub(crate) endpoint_scale: f32,
