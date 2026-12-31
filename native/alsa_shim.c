@@ -228,11 +228,13 @@ int player_alsa_prepare(player_alsa *s) { return snd_pcm_prepare(s->pcm); }
 int player_alsa_resume(player_alsa *s) { return snd_pcm_resume(s->pcm); }
 int player_alsa_start(player_alsa *s) { return snd_pcm_start(s->pcm); }
 /* As R2 on Linux: locks the process memory and keeps the allocator from returning or
-   mapping it, so the output thread takes no page faults. */
+   mapping it, so the output thread takes no page faults on what it has used. Each page is
+   locked at its first use: at once, the stacks of the .NET threads alone would take
+   150 MB. */
 int player_alsa_lock_memory(void) {
     mallopt(M_TRIM_THRESHOLD, -1);
     mallopt(M_MMAP_MAX, 0);
-    return mlockall(MCL_CURRENT | MCL_FUTURE) < 0 ? -errno : 0;
+    return mlockall(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) < 0 ? -errno : 0;
 }
 int player_alsa_priority(uint32_t priority) {
     struct sched_param p = { .sched_priority = (int)priority };
