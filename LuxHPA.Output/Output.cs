@@ -44,9 +44,9 @@ public unsafe class Output : IDisposable
     /// <summary>Asks the device once whether what the ring holds has left it as a format change needs.
     /// The owner thread answers within one of its turns: an ASIO turn lasts up to 10 ms, and the OSS
     /// call that finds at most two turns of audio queued waits in <c>SNDCTL_DSP_SYNC</c> for the rest.
-    /// ALSA has drained once the ring is in the device, which closes without draining; OSS and WASAPI
-    /// once the device has played or read it; CoreAudio and ASIO once the frames have played by the
-    /// time the device gives, throwing <see cref="OutputStatus.Completion"/> when that time is unknown.
+    /// ALSA, OSS and WASAPI have drained once the device has played or read it; CoreAudio and ASIO
+    /// once the frames have played by the time the device gives, throwing
+    /// <see cref="OutputStatus.Completion"/> when that time is unknown.
     /// The first call starts the drain, which lasts until the output drains, <see cref="Flush"/> or
     /// <see cref="Dispose"/>: OSS writes only the ring meanwhile. The caller bounds the drain; a
     /// failure loses the output.</summary>

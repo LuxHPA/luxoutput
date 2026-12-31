@@ -48,8 +48,10 @@ pub(super) struct Stream {
     offset: u64,
     /// Frames written since the start or the last flush.
     submitted: u64,
+    /// Frames of `submitted` and `pending` up to the last one of content, before the silence.
+    content: u64,
     retries: u32,
-    /// The ring was drained into the device: the close is for a format change.
+    /// The content of the ring has played: the close is for a format change.
     drained: bool,
     /// XRUN since the open, and those already in the log.
     xruns: u64,
@@ -76,6 +78,7 @@ impl Stream {
             pending: 0,
             offset: 0,
             submitted: 0,
+            content: 0,
             retries: 0,
             drained: false,
             xruns: 0,
@@ -86,6 +89,8 @@ impl Stream {
     /// Counts the frames written from zero again: the position is unknown until the device
     /// has presented one of them.
     fn restart(&mut self) {
+        // The frames of `pending` are still to write
+        self.content = self.content.saturating_sub(self.submitted);
         self.submitted = 0;
         if let Some(reader) = self.reader.as_mut() {
             reader.restart();
@@ -195,6 +200,7 @@ impl Stream {
             }
             if taken > 0 {
                 self.drained = false;
+                self.content = self.submitted + taken;
             }
             (self.pending, self.offset) = (frames, 0);
         }
@@ -286,12 +292,20 @@ impl Sink for Stream {
         }
         self.pending = 0;
         self.restart();
+        self.content = 0;
         Ok(())
     }
     fn drained(&mut self) -> Result<bool, Failure> {
-        // As R2, the PCM closes on a format change without draining: the ring consumed
-        // into the device is drained.
-        self.drained = self.pending == 0 && self.reader.as_ref().is_none_or(|r| r.available() == 0);
+        // The close drops what the device still holds: only the silence after the content may
+        // go. Without a delay the content of a running PCM is still to play, and a PCM that ran
+        // dry restarts the count at its next turn.
+        self.drained = self.reader.as_ref().is_none_or(|r| r.available() == 0)
+            && (self.content == 0
+                || self
+                    .device
+                    .pcm
+                    .delay()
+                    .is_ok_and(|delay| self.content.saturating_add(delay) <= self.submitted));
         Ok(self.drained)
     }
     fn set_volume(

@@ -289,7 +289,7 @@ pub trait Sink {
     /// the backend drops it.
     fn flush(&mut self) -> Result<(), Failure>;
     /// Whether what the ring held has left it as a format change needs: the ring is empty
-    /// and the device took or played it, as the backend closes for a format change. The first
+    /// and the device played or read it. The first
     /// call starts the drain, which lasts until the output drains, a flush or the close. A
     /// failure loses the output.
     fn drained(&mut self) -> Result<bool, Failure>;

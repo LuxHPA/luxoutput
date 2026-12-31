@@ -330,13 +330,13 @@ int32_t lux_lost(lux_output *output);
 /* Asks the device once whether what the ring holds has left it as a format change needs, and
  * sets *drained to 1 when it has, 0 when not yet. The owner thread answers within one of its
  * turns: an ASIO turn lasts up to 10 ms, and the OSS call that finds at most two turns of
- * audio queued waits in SNDCTL_DSP_SYNC for the rest. ALSA has drained once the ring is in
- * the device, which closes without draining; OSS and WASAPI once the device has played or
- * read it; CoreAudio and ASIO once the frames have played by the time the device gives,
- * failing with LUX_ERR_COMPLETION when that time is unknown; an Android driver once the ring is
- * empty and the device has played every frame handed to it when the drain started. The first
- * call starts the drain, which lasts until the output drains, lux_flush or lux_close: OSS
- * writes only the ring meanwhile. The caller bounds the drain; a failure loses the output. */
+ * audio queued waits in SNDCTL_DSP_SYNC for the rest. ALSA, OSS and WASAPI have drained once
+ * the device has played or read it; CoreAudio and ASIO once the frames have played by the
+ * time the device gives, failing with LUX_ERR_COMPLETION when that time is unknown; an Android
+ * driver once the ring is empty and the device has played every frame handed to it when the
+ * drain started. The first call starts the drain, which lasts until the output drains,
+ * lux_flush or lux_close: OSS writes only the ring meanwhile. The caller bounds the drain; a
+ * failure loses the output. */
 int32_t lux_drained(lux_output *output, uint32_t *drained);
 /* Whether the player plays: an empty ring counts as an underrun only while it does. */
 int32_t lux_set_playing(lux_output *output, uint32_t playing);
