@@ -47,8 +47,8 @@ public sealed unsafe class AndroidOutput : Output
         Native.Check(Native.LuxAndroidSetVolumeDb(this.Handle, db));
     }
 
-    /// <summary>What the open driver granted, as JSON: certainty, reasons, facts and the hardware
-    /// volume of a USB DAC</summary>
+    /// <summary>What the open driver granted, as JSON: certainty, gaps, reasons, facts and the
+    /// hardware volume of a USB DAC</summary>
     /// <returns>The JSON text</returns>
     /// <exception cref="OutputException"><see cref="OutputStatus.Invalid"/> before the driver
     /// opens</exception>

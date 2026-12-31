@@ -472,28 +472,27 @@ pub(crate) fn usb_capabilities(capabilities: &luxoutput_uac::Capabilities) -> Ca
     result
 }
 
-/// The DSD formats of the player, by their configuration names, that a
-/// device of `capabilities` plays: DoP in 24-bit packed is `dop24_3`, in
-/// 32 bits `dop`.
-pub(crate) fn dsd_formats(capabilities: &Capabilities) -> Vec<&'static str> {
+/// The `lux_dsd_format` codes of the DSD a device of `capabilities` plays,
+/// DoP before native DSD.
+pub(crate) fn dsd_formats(capabilities: &Capabilities) -> Vec<u32> {
     let dop = capabilities
         .dop
         .iter()
         .map(|support| match support.carrier {
-            PcmFormat::S24PackedLe => "dop24_3",
-            _ => "dop",
+            PcmFormat::S24PackedLe => DsdFormat::DopPacked24Le,
+            _ => DsdFormat::DopS32LeftLe,
         });
     let native = capabilities
         .native_dsd
         .iter()
         .map(|support| match support.word {
-            crate::format::DsdWord::U8 => "u8",
-            crate::format::DsdWord::U16Le => "u16le",
-            crate::format::DsdWord::U16Be => "u16be",
-            crate::format::DsdWord::U32Le => "u32le",
-            crate::format::DsdWord::U32Be => "u32be",
+            crate::format::DsdWord::U8 => DsdFormat::U8,
+            crate::format::DsdWord::U16Le => DsdFormat::U16Le,
+            crate::format::DsdWord::U16Be => DsdFormat::U16Be,
+            crate::format::DsdWord::U32Le => DsdFormat::U32Le,
+            crate::format::DsdWord::U32Be => DsdFormat::U32Be,
         });
-    dop.chain(native).collect()
+    dop.chain(native).map(DsdFormat::code).collect()
 }
 
 #[cfg(test)]
@@ -503,7 +502,7 @@ mod tests {
     use crate::android::output::Driver;
     use crate::android::output::builtin_dac::{Formats, Sample};
     use crate::android::platform::{AndroidDevice, SystemInfo};
-    use crate::format::PcmFormat;
+    use crate::format::{DsdFormat, PcmFormat};
 
     #[test]
     fn the_built_in_dac_names_its_dop_by_the_pcm_that_carries_it() {
@@ -517,9 +516,9 @@ mod tests {
             built_in_dac_capabilities(formats(SampleFormat::I24Packed, vec![2_822_400])).unwrap();
         assert_eq!(packed.dop[0].carrier, PcmFormat::S24PackedLe);
         assert_eq!(packed.dop[0].bit_rates_hz, [2_822_400]);
-        assert_eq!(dsd_formats(&packed), ["dop24_3"]);
+        assert_eq!(dsd_formats(&packed), [DsdFormat::DopPacked24Le.code()]);
         let wide = built_in_dac_capabilities(formats(SampleFormat::I32, vec![2_822_400])).unwrap();
-        assert_eq!(dsd_formats(&wide), ["dop"]);
+        assert_eq!(dsd_formats(&wide), [DsdFormat::DopS32LeftLe.code()]);
         let none = built_in_dac_capabilities(formats(SampleFormat::I24Packed, Vec::new())).unwrap();
         assert!(none.dop.is_empty());
         assert!(dsd_formats(&none).is_empty());
@@ -528,7 +527,7 @@ mod tests {
             ..formats(SampleFormat::I32, Vec::new())
         })
         .unwrap();
-        assert_eq!(dsd_formats(&native), ["u8"]);
+        assert_eq!(dsd_formats(&native), [DsdFormat::U8.code()]);
     }
 
     #[test]

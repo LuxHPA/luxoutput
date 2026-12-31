@@ -2,8 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Evidence that playback reaches the DAC without resampling, with the
-//! degree of certainty each output path can prove. A label claims only what
-//! the evidence shows.
+//! degree of certainty each output path can prove. A certainty claims only
+//! what the evidence shows.
+
+use std::fmt;
+
+use serde::Serialize;
 
 #[cfg(target_os = "android")]
 use crate::android::format::SampleFormat;
@@ -15,7 +19,9 @@ use crate::android::platform::{
 };
 use crate::stream::Shared;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The app names a certainty in its language: JSON carries its name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum Certainty {
     /// The library drives the DAC itself: no Android component in the path.
     BitPerfectGuaranteed,
@@ -32,29 +38,17 @@ pub(crate) enum Certainty {
     MixedOrResampledPossible,
 }
 
-impl Certainty {
-    fn label(self) -> &'static str {
-        match self {
-            Self::BitPerfectGuaranteed => "bit-perfect guaranteed",
-            Self::BitPerfectByAndroid => "bit-perfect by Android",
-            Self::BitExactWithGaps => "bit-exact path with gaps",
-            Self::DirectToHal => "direct to HAL",
-            Self::MixedOrResampledPossible => "mixed/resampled possible",
-        }
-    }
-}
-
-/// A certainty, its label and the facts that decide it.
+/// A certainty, the gaps of the stream and the facts that decide it.
 #[derive(Clone, Debug)]
 pub(crate) struct Evidence {
     pub(crate) certainty: Certainty,
-    /// The certainty as the app shows it, with the gaps of the stream.
-    pub(crate) label: String,
+    pub(crate) gaps: Gaps,
     pub(crate) reasons: Vec<String>,
 }
 
 /// Gaps in a stream: audio that did not reach the DAC, or reached it late.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct Gaps {
     /// Packets that failed on the bus or went out shorter than queued.
     pub(crate) lost_packets: u64,
@@ -90,7 +84,7 @@ impl Evidence {
     fn new(certainty: Certainty, reasons: Vec<String>) -> Self {
         Self {
             certainty,
-            label: certainty.label().to_owned(),
+            gaps: Gaps::default(),
             reasons,
         }
     }
@@ -101,36 +95,46 @@ impl Evidence {
 
     /// The evidence for a stream with `gaps`. A stream with gaps is not
     /// bit-perfect, whatever its path: a bit-perfect certainty becomes
-    /// [`Certainty::BitExactWithGaps`], and every label names the gaps.
+    /// [`Certainty::BitExactWithGaps`].
     pub(crate) fn with_gaps(mut self, gaps: Gaps) -> Self {
-        let mut counts = Vec::new();
         if gaps.lost_packets > 0 {
-            counts.push(format!("{} packets lost", gaps.lost_packets));
             self.reasons.push(format!(
                 "{} packets failed on the bus or went out short: their audio did not reach the DAC",
                 gaps.lost_packets
             ));
         }
         if gaps.underruns > 0 {
-            counts.push(format!("{} underruns", gaps.underruns));
             self.reasons.push(format!(
                 "{} underruns: the output ran dry and played silence within the stream",
                 gaps.underruns
             ));
         }
-        if counts.is_empty() {
-            return self;
-        }
-        let counts = counts.join(", ");
         self.certainty = gaps.certainty(self.certainty);
-        match self.certainty {
-            Certainty::BitExactWithGaps => self.label = format!("bit-exact path, {counts}"),
-            Certainty::DirectToHal => self.label = format!("direct to HAL, {counts}"),
-            Certainty::BitPerfectGuaranteed
-            | Certainty::BitPerfectByAndroid
-            | Certainty::MixedOrResampledPossible => {}
-        }
+        self.gaps = gaps;
         self
+    }
+}
+
+/// The certainty in the logs, with the gaps of a path that reaches the DAC
+/// or the HAL directly.
+impl fmt::Display for Evidence {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self.certainty {
+            Certainty::BitPerfectGuaranteed => "bit-perfect guaranteed",
+            Certainty::BitPerfectByAndroid => "bit-perfect by Android",
+            Certainty::BitExactWithGaps => "bit-exact path",
+            Certainty::DirectToHal => "direct to HAL",
+            Certainty::MixedOrResampledPossible => {
+                return formatter.write_str("mixed/resampled possible");
+            }
+        })?;
+        if self.gaps.lost_packets > 0 {
+            write!(formatter, ", {} packets lost", self.gaps.lost_packets)?;
+        }
+        if self.gaps.underruns > 0 {
+            write!(formatter, ", {} underruns", self.gaps.underruns)?;
+        }
+        Ok(())
     }
 }
 
@@ -539,4 +543,31 @@ pub(crate) fn opensles() -> Evidence {
     Evidence::mixed(
         "OpenSL ES plays through an AudioTrack of the mixer and proves nothing about the path",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Certainty, Evidence, Gaps};
+
+    #[test]
+    fn gaps_go_to_the_app_as_numbers_and_to_the_log_as_words() {
+        let gaps = Gaps {
+            lost_packets: 2,
+            underruns: 3,
+        };
+        let evidence = |certainty| Evidence::new(certainty, Vec::new()).with_gaps(gaps);
+        let exact = evidence(Certainty::BitPerfectGuaranteed);
+        assert_eq!(
+            serde_json::json!([exact.certainty, exact.gaps]),
+            serde_json::json!(["bitExactWithGaps", {"lostPackets": 2, "underruns": 3}])
+        );
+        assert_eq!(
+            exact.to_string(),
+            "bit-exact path, 2 packets lost, 3 underruns"
+        );
+        assert_eq!(
+            evidence(Certainty::MixedOrResampledPossible).to_string(),
+            "mixed/resampled possible"
+        );
+    }
 }

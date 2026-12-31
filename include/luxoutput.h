@@ -436,7 +436,8 @@ typedef struct lux_android_callbacks {
 /* Starts the Android drivers on callbacks, which stay valid for the life of the process. A
  * later call reads the outputs again and keeps the callbacks of the first. */
 int32_t lux_android_init(const lux_android_callbacks *callbacks);
-/* The outputs and the drivers that play on each, as JSON. */
+/* The outputs and the drivers that play on each, as JSON: the "backend" of a driver is a
+ * LUX_BACKEND_* code, its "dsdFormats" are LUX_DSD_* codes. */
 int32_t lux_android_outputs(lux_text_fn callback, void *context);
 /* The specifications of an output, as JSON sections. */
 int32_t lux_android_specs(const char *output_id, lux_text_fn callback, void *context);
@@ -461,8 +462,10 @@ int32_t lux_android_set_mute(lux_output *output, uint32_t muted);
  * with lux_set_volume, and LUX_ERR_NATIVE when the DAC has no volume control or refuses the
  * level. */
 int32_t lux_android_set_volume_db(lux_output *output, double db);
-/* What the open driver of an output granted, as JSON: certainty, reasons, facts and the
- * hardware volume of a USB DAC; LUX_ERR_INVALID before the driver opens. */
+/* What the open driver of an output granted, as JSON; LUX_ERR_INVALID before the driver opens.
+ * "certainty" is "bitPerfectGuaranteed", "bitPerfectByAndroid", "bitExactWithGaps", "directToHal"
+ * or "mixedOrResampledPossible"; "gaps" counts "lostPackets" and "underruns"; "reasons" are
+ * English texts and "facts" pairs of them; "hardwareVolume" is that of a USB DAC, or null. */
 int32_t lux_android_verify(lux_output *output, lux_text_fn callback, void *context);
 
 #ifdef __cplusplus

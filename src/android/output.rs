@@ -326,9 +326,8 @@ pub(crate) struct DriverSummary {
     android_device: Option<i32>,
     /// The driver plays once the user grants access to the device.
     pub(crate) needs_permission: bool,
-    /// The DSD formats of the player the driver plays, by their
-    /// configuration names.
-    pub(crate) dsd_formats: Vec<&'static str>,
+    /// The `lux_dsd_format` codes of the DSD the driver plays.
+    pub(crate) dsd_formats: Vec<u32>,
 }
 
 /// A titled group of specifications.

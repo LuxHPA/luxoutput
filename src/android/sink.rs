@@ -281,7 +281,7 @@ impl AndroidSink {
         for (key, value) in &granted.facts {
             log::debug!("{when}: {key}: {value}");
         }
-        log::info!("{when}: verification: {}", granted.evidence.label);
+        log::info!("{when}: verification: {}", granted.evidence);
         for reason in &granted.evidence.reasons {
             log::debug!("{when}: verification reason: {reason}");
         }
@@ -561,7 +561,8 @@ impl Sink for AndroidSink {
             .ok_or_else(|| Failure::new(status::INVALID, 0, "the driver has not opened yet"))?;
         let granted = driver.granted();
         serde_json::to_string(&serde_json::json!({
-            "certainty": granted.evidence.label,
+            "certainty": granted.evidence.certainty,
+            "gaps": granted.evidence.gaps,
             "reasons": granted.evidence.reasons,
             "facts": granted.facts,
             "hardwareVolume": self.poll.hardware_volume,
@@ -577,7 +578,7 @@ impl Drop for AndroidSink {
             log::info!(
                 "{} closed: verification: {}",
                 self.target.output.driver.name(),
-                driver.granted().evidence.label
+                driver.granted().evidence
             );
         }
     }
