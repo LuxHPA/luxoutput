@@ -248,9 +248,8 @@ pub fn open(config: Config, request: Request) -> Result<Output, Failure> {
     }
 }
 
-/// The standard PCM rates a device query tests, descending.
-#[cfg(not(target_os = "android"))]
-pub(crate) const CANDIDATE_RATES: &[u32] = &[
+/// The standard PCM rates, descending: those a device query tests.
+pub(crate) static STANDARD_RATES: [u32; 19] = [
     1536000, 1411200, 768000, 705600, 384000, 352800, 192000, 176400, 96000, 88200, 48000, 44100,
     32000, 24000, 22050, 16000, 12000, 11025, 8000,
 ];
@@ -266,7 +265,7 @@ pub(crate) const DSD_BIT_RATES: [u32; 10] = [
 /// The standard PCM rates a device query tests, ascending.
 #[cfg(not(target_os = "android"))]
 pub(crate) fn query_rates() -> impl Iterator<Item = u32> {
-    CANDIDATE_RATES.iter().rev().copied()
+    STANDARD_RATES.iter().rev().copied()
 }
 
 /// R2's PortAudio `test_open`: opens the output at each standard rate as the stream it plays,

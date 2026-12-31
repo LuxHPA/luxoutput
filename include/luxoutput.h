@@ -26,7 +26,7 @@ extern "C" {
 #endif
 
 /* Version of this interface; lux_abi_version returns the version the library implements. */
-#define LUX_ABI_VERSION 10u
+#define LUX_ABI_VERSION 11u
 
 /* Results. */
 #define LUX_OK 0                 /* the call succeeded */
@@ -290,6 +290,11 @@ typedef void (*lux_query_fn)(void *context, const char *id, const char *name,
 
 /* The version of this interface the library implements: LUX_ABI_VERSION of its build. */
 uint32_t lux_abi_version(void);
+/* The size in bytes the library gives each structure of this header, in the order they appear,
+ * for a binding to compare with its own; *count is how many they are. */
+const uint32_t *lux_struct_sizes(size_t *count);
+/* The standard PCM rates in Hz, descending; *count is how many they are. */
+const uint32_t *lux_standard_rates(size_t *count);
 /* The backends of this build, as bits (1 << LUX_BACKEND_*). */
 uint32_t lux_backends(void);
 /* Nanoseconds on the monotonic clock of the positions. */

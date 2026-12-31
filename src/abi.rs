@@ -22,7 +22,7 @@ use std::{
 };
 
 /// Version of the interface.
-const ABI_VERSION: u32 = 10;
+const ABI_VERSION: u32 = 11;
 
 #[repr(C)]
 pub struct lux_config {
@@ -144,10 +144,6 @@ pub struct lux_output(Output);
 /// replies returns 0 with its result in `reply`, or nonzero after calling `reply` with why it
 /// failed. None of them runs on an audio thread. `lux_android_init` refuses a table with a NULL
 /// member.
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 #[repr(C)]
 pub struct lux_android_callbacks {
     pub context: *mut c_void,
@@ -173,20 +169,8 @@ pub struct lux_android_callbacks {
 }
 
 /// A callback that only replies.
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type ReplyFn = unsafe extern "C" fn(*mut c_void, TextFn, *mut c_void) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type MinBufferSizeFn = unsafe extern "C" fn(*mut c_void, u32, i32, i32) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type OpenTrackFn = unsafe extern "C" fn(
     *mut c_void,
     i32,
@@ -199,52 +183,20 @@ pub(crate) type OpenTrackFn = unsafe extern "C" fn(
     TextFn,
     *mut c_void,
 ) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type ProbeDirectFn =
     unsafe extern "C" fn(*mut c_void, *mut c_void, TextFn, *mut c_void) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type SetBitPerfectMixerFn =
     unsafe extern "C" fn(*mut c_void, i32, u32, i32, i32, *mut u32, TextFn, *mut c_void) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type PreferredMixerFn =
     unsafe extern "C" fn(*mut c_void, i32, TextFn, *mut c_void) -> i32;
 /// A callback that takes a device id or a descriptor and returns nothing.
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type DeviceIdFn = unsafe extern "C" fn(*mut c_void, i32);
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type RouteProxyFn =
     unsafe extern "C" fn(*mut c_void, *mut c_void, i32, *mut u32, TextFn, *mut c_void) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type RequestUsbPermissionFn =
     unsafe extern "C" fn(*mut c_void, *const c_char, TextFn, *mut c_void) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type OpenUsbDeviceFn =
     unsafe extern "C" fn(*mut c_void, *const c_char, *mut i32, TextFn, *mut c_void) -> i32;
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type NotifyFn = unsafe extern "C" fn(*mut c_void);
 
 type DeviceFn = unsafe extern "C" fn(*mut c_void, u32, *const c_char, *const c_char, *const c_char);
@@ -260,10 +212,6 @@ type QueryFn = unsafe extern "C" fn(
     f64,
 );
 type EventFn = unsafe extern "C" fn(*mut c_void, *const lux_event);
-#[cfg(any(
-    target_os = "android",
-    all(test, any(target_os = "linux", target_os = "macos"))
-))]
 pub(crate) type TextFn = unsafe extern "C" fn(*mut c_void, *const c_char);
 
 thread_local! {
@@ -488,6 +436,38 @@ pub(crate) fn deliver(callback: Callback, event: &Event) {
 #[unsafe(no_mangle)]
 pub extern "C" fn lux_abi_version() -> u32 {
     ABI_VERSION
+}
+
+/// The size in bytes of each structure of the interface, in the order of the C header.
+static STRUCT_SIZES: [u32; 10] = [
+    size_of::<lux_config>() as u32,
+    size_of::<lux_request>() as u32,
+    size_of::<lux_opened>() as u32,
+    size_of::<lux_ring_info>() as u32,
+    size_of::<lux_state>() as u32,
+    size_of::<lux_level>() as u32,
+    size_of::<lux_volume>() as u32,
+    size_of::<lux_support>() as u32,
+    size_of::<lux_event>() as u32,
+    size_of::<lux_android_callbacks>() as u32,
+];
+
+/// # Safety
+/// `count` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lux_struct_sizes(count: *mut usize) -> *const u32 {
+    // SAFETY: as the caller guarantees.
+    unsafe { *count = STRUCT_SIZES.len() };
+    STRUCT_SIZES.as_ptr()
+}
+
+/// # Safety
+/// `count` is writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn lux_standard_rates(count: *mut usize) -> *const u32 {
+    // SAFETY: as the caller guarantees.
+    unsafe { *count = output::STANDARD_RATES.len() };
+    output::STANDARD_RATES.as_ptr()
 }
 
 #[unsafe(no_mangle)]

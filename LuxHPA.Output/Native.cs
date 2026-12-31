@@ -15,7 +15,7 @@ internal static unsafe partial class Native
     internal const string LIBRARY = "luxoutput";
 
     /// <summary>The interface version this binding was written for</summary>
-    internal const uint ABI_VERSION = 10;
+    internal const uint ABI_VERSION = 11;
 
     /// <summary>The <c>LUX_EVENT_LOST</c> kind of a <see cref="Event"/>: an output stopped on a failure</summary>
     internal const uint EVENT_LOST = 1;
@@ -34,6 +34,18 @@ internal static unsafe partial class Native
     /// <returns>The version</returns>
     [LibraryImport(LIBRARY, EntryPoint = "lux_abi_version")]
     internal static partial uint LuxAbiVersion();
+
+    /// <summary>The size in bytes the library gives each structure of the C header, in the order they appear</summary>
+    /// <param name="count">Receives how many they are</param>
+    /// <returns>The sizes, in static memory</returns>
+    [LibraryImport(LIBRARY, EntryPoint = "lux_struct_sizes")]
+    internal static partial uint* LuxStructSizes(nuint* count);
+
+    /// <summary>The standard PCM rates in Hz, descending</summary>
+    /// <param name="count">Receives how many they are</param>
+    /// <returns>The rates, in static memory</returns>
+    [LibraryImport(LIBRARY, EntryPoint = "lux_standard_rates")]
+    internal static partial uint* LuxStandardRates(nuint* count);
 
     /// <summary>The backends of this build, as bits (1 &lt;&lt; backend)</summary>
     /// <returns>The backend bits</returns>

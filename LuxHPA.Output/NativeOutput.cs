@@ -364,6 +364,20 @@ public static unsafe class NativeOutput
         }
     }
 
+    /// <summary>The standard PCM rates in Hz, descending</summary>
+    public static IReadOnlyList<uint> StandardRates
+    {
+        get
+        {
+            uint* rates;
+            nuint count;
+
+            RequireAbi();
+            rates = Native.LuxStandardRates(&count);
+            return new ReadOnlySpan<uint>(rates, (int)count).ToArray();
+        }
+    }
+
     /// <summary>Nanoseconds on the monotonic clock of the positions</summary>
     public static ulong NowNs => Native.LuxNowNs();
 

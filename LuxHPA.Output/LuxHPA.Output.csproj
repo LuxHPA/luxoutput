@@ -19,6 +19,10 @@
     <LuxOutputLibrary>$(LuxOutputCrate)target$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputTargetFolder)$(LuxOutputProfile)$([System.IO.Path]::DirectorySeparatorChar)$(LuxOutputFile)</LuxOutputLibrary>
   </PropertyGroup>
 
+  <ItemGroup>
+    <InternalsVisibleTo Include="LuxHPA.Player.Tests" />
+  </ItemGroup>
+
   <!-- Builds the native library of the host with cargo and ships it next to the assembly. An Android
        consumer sets LuxOutputHostLibrary to false and builds the library for its ABIs with cargo-ndk
        itself. -->

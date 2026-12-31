@@ -18,5 +18,6 @@ fn coreaudio_registry_lifetime() {
             "-framework",
             "CoreFoundation",
         ],
+        &[],
     );
 }

@@ -7,5 +7,5 @@ mod support;
 
 #[test]
 fn alsa_volume_takes_the_step_asked_for() {
-    support::run_c_program("alsa_mixer", &["-lasound"]);
+    support::run_c_program("alsa_mixer", &["-lasound"], &[]);
 }
